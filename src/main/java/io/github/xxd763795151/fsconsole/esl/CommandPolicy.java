@@ -1,0 +1,184 @@
+package io.github.xxd763795151.fsconsole.esl;
+
+import io.github.xxd763795151.fsconsole.common.Validators;
+
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * 命令风险分级（白名单）。未登记的命令一律按高风险处理；可执行 Shell 或任意脚本、
+ * 可嵌套调用其他 API 的命令一律禁止。
+ */
+public final class CommandPolicy {
+
+    private static final Set<String> FORBIDDEN = Set.of(
+            "system", "bg_system", "spawn", "bg_spawn", "spawn_stream",
+            "lua", "luarun", "perl", "perlrun", "python", "pyrun", "jsrun", "js", "jsapi",
+            "eval", "expand", "sched_api", "xml_wrap", "json", "bgapi", "api");
+
+    private static final Set<String> READ = Set.of(
+            "status", "version", "uptime", "hostname", "help", "module_exists", "uuid_dump", "uuid_getvar",
+            "uuid_exists", "uuid_buglist", "global_getvar", "sofia_contact", "sofia_username_of",
+            "sofia_presence_data", "sofia_count_reg", "list_users", "user_exists", "domain_exists", "group_call",
+            "acl", "db_cache", "strftime", "strepoch", "strmicroepoch", "md5", "console_complete", "regex",
+            "interface_ip", "limit_usage", "limit_status", "file_exists");
+
+    /** 一般状态变更 → 额外所需功能权限。 */
+    private static final Map<String, Set<String>> CHANGE = Map.ofEntries(
+            Map.entry("uuid_kill", Set.of("call:hangup")),
+            Map.entry("uuid_transfer", Set.of("call:transfer")),
+            Map.entry("uuid_setvar", Set.of("call:setvar")),
+            Map.entry("uuid_setvar_multi", Set.of("call:setvar")),
+            Map.entry("uuid_hold", Set.of("call:control")),
+            Map.entry("uuid_record", Set.of("call:control")),
+            Map.entry("uuid_park", Set.of("call:control")),
+            Map.entry("uuid_break", Set.of("call:control")),
+            Map.entry("uuid_broadcast", Set.of("call:control")),
+            Map.entry("uuid_send_dtmf", Set.of("call:control")),
+            Map.entry("uuid_answer", Set.of("call:control")),
+            Map.entry("uuid_pre_answer", Set.of("call:control")),
+            Map.entry("uuid_bridge", Set.of("call:control")),
+            Map.entry("uuid_deflect", Set.of("call:control")),
+            Map.entry("uuid_displace", Set.of("call:control")),
+            Map.entry("uuid_flush_dtmf", Set.of("call:control")),
+            Map.entry("uuid_phone_event", Set.of("call:control")),
+            Map.entry("uuid_media", Set.of("call:control")),
+            Map.entry("uuid_media_reneg", Set.of("call:control")),
+            Map.entry("uuid_simplify", Set.of("call:control")),
+            Map.entry("uuid_audio", Set.of("call:control")),
+            Map.entry("uuid_jitterbuffer", Set.of("call:control")),
+            Map.entry("uuid_debug_media", Set.of("call:control")),
+            Map.entry("uuid_session_heartbeat", Set.of("call:control")),
+            Map.entry("reloadxml", Set.of()),
+            Map.entry("reloadacl", Set.of()),
+            Map.entry("log", Set.of()),
+            Map.entry("load", Set.of("module:load")));
+
+    /** 高风险状态变更 → 额外所需功能权限（另需 command:dangerous）。 */
+    private static final Map<String, Set<String>> HIGH = Map.of(
+            "unload", Set.of("module:unload"),
+            "reload", Set.of("module:load", "module:unload"),
+            "hupall", Set.of("call:hangup"),
+            "originate", Set.of(),
+            "getenv", Set.of());
+
+    private static final Set<String> FSCTL_READ = Set.of("sps", "max_sessions", "loglevel", "debug_level",
+            "last_sps", "min_idle_cpu", "max_dtmf_duration", "min_dtmf_duration", "default_dtmf_duration");
+    private static final Set<String> FSCTL_CHANGE = Set.of("loglevel", "debug_level", "flush_db_handles",
+            "calibrate_clock", "debug_sql");
+    private static final Set<String> SOFIA_PROFILE_CHANGE = Set.of("rescan", "register", "unregister", "killgw",
+            "startgw", "flush_inbound_reg", "check_sync", "siptrace", "watchdog", "capture", "gwlist");
+    private static final Set<String> SOFIA_PROFILE_HIGH = Set.of("start", "stop", "restart");
+
+    private CommandPolicy() {
+    }
+
+    public static CommandRisk classify(String commandLine) {
+        if (commandLine == null || commandLine.isBlank()) {
+            return forbidden("", "命令不能为空");
+        }
+        if (Validators.hasControlChars(commandLine)) {
+            return forbidden("", "命令不能包含换行或控制字符");
+        }
+        if (Validators.hasExpansion(commandLine)) {
+            return forbidden("", "命令不能包含变量展开 / API 展开表达式");
+        }
+        String[] t = commandLine.trim().split("\\s+");
+        String name = t[0].toLowerCase(Locale.ROOT);
+        if (FORBIDDEN.contains(name)) {
+            return forbidden(name, "该命令可执行 Shell、脚本或嵌套调用其他 API，禁止通过控制台执行");
+        }
+        if ("show".equals(name)) {
+            return show(t);
+        }
+        if ("sofia".equals(name)) {
+            return sofia(t);
+        }
+        if ("fsctl".equals(name)) {
+            return fsctl(t);
+        }
+        if ("nat_map".equals(name)) {
+            boolean status = t.length >= 2 && "status".equalsIgnoreCase(t[1]);
+            return status ? read(name, false) : high(name, Set.of(), "修改 NAT 映射");
+        }
+        if (READ.contains(name)) {
+            return read(name, false);
+        }
+        Set<String> changePerms = CHANGE.get(name);
+        if (changePerms != null) {
+            return new CommandRisk(name, RiskLevel.CHANGE, changePerms, false, "会改变 FreeSWITCH 运行状态");
+        }
+        Set<String> highPerms = HIGH.get(name);
+        if (highPerms != null) {
+            return high(name, highPerms, "可能中断正在进行的业务");
+        }
+        return high(name, Set.of(), "未登记的命令按高风险处理");
+    }
+
+    private static CommandRisk show(String[] t) {
+        String sub = t.length >= 2 ? t[1].toLowerCase(Locale.ROOT) : "";
+        boolean count = t.length >= 3 && "count".equalsIgnoreCase(t[2]);
+        boolean heavy = !count && Set.of("channels", "calls", "detailed_channels", "detailed_calls", "bridged_calls",
+                "detailed_bridged_calls", "registrations", "tasks", "complete", "nat_map").contains(sub);
+        return read("show", heavy);
+    }
+
+    private static CommandRisk sofia(String[] t) {
+        String sub = t.length >= 2 ? t[1].toLowerCase(Locale.ROOT) : "";
+        switch (sub) {
+            case "status", "xmlstatus" -> {
+                boolean heavy = false;
+                for (String s : t) {
+                    if ("reg".equalsIgnoreCase(s)) {
+                        heavy = true;
+                    }
+                }
+                return read("sofia", heavy);
+            }
+            case "help", "" -> {
+                return read("sofia", false);
+            }
+            case "profile" -> {
+                String action = t.length >= 4 ? t[3].toLowerCase(Locale.ROOT) : "";
+                if (SOFIA_PROFILE_HIGH.contains(action)) {
+                    return high("sofia", Set.of(), "Profile " + action + " 会中断该 Profile 上的全部 SIP 业务");
+                }
+                if (SOFIA_PROFILE_CHANGE.contains(action)) {
+                    return new CommandRisk("sofia", RiskLevel.CHANGE, Set.of(), false, "改变 Profile / 网关运行状态");
+                }
+                return high("sofia", Set.of(), "未登记的 sofia profile 操作按高风险处理");
+            }
+            case "global", "loglevel", "tracelevel" -> {
+                return new CommandRisk("sofia", RiskLevel.CHANGE, Set.of(), false, "修改 Sofia 全局调试 / 跟踪设置");
+            }
+            default -> {
+                return high("sofia", Set.of(), "未登记的 sofia 操作按高风险处理");
+            }
+        }
+    }
+
+    private static CommandRisk fsctl(String[] t) {
+        String sub = t.length >= 2 ? t[1].toLowerCase(Locale.ROOT) : "";
+        boolean noArg = t.length == 2;
+        if ("last_sps".equals(sub) || noArg && FSCTL_READ.contains(sub)) {
+            return read("fsctl", false);
+        }
+        if (FSCTL_CHANGE.contains(sub)) {
+            return new CommandRisk("fsctl", RiskLevel.CHANGE, Set.of(), false, "修改 FreeSWITCH 运行参数");
+        }
+        return high("fsctl", Set.of(), "fsctl " + sub + " 可能影响整个 FreeSWITCH 进程（含关闭、暂停、挂断全部通话）");
+    }
+
+    private static CommandRisk read(String name, boolean heavy) {
+        return new CommandRisk(name, RiskLevel.READ, Set.of(), heavy, heavy ? "较重查询，按需执行" : "只读查询");
+    }
+
+    private static CommandRisk high(String name, Set<String> perms, String reason) {
+        return new CommandRisk(name, RiskLevel.HIGH, perms, false, reason);
+    }
+
+    private static CommandRisk forbidden(String name, String reason) {
+        return new CommandRisk(name, RiskLevel.FORBIDDEN, Set.of(), false, reason);
+    }
+}

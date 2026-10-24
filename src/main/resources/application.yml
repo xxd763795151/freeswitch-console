@@ -1,0 +1,67 @@
+server:
+  port: 8080
+  servlet:
+    session:
+      timeout: 8h
+      cookie:
+        name: FSCONSOLE_SESSION
+        http-only: true
+        same-site: lax
+  compression:
+    enabled: true
+
+spring:
+  application:
+    name: freeswitch-console
+  threads:
+    virtual:
+      enabled: true
+  datasource:
+    # 默认 H2 文件数据库。不允许两个独立服务实例共享同一个 H2 文件。
+    url: jdbc:h2:file:${fsconsole.data-dir}/fsconsole;MODE=MySQL;DATABASE_TO_LOWER=TRUE;CASE_INSENSITIVE_IDENTIFIERS=TRUE;AUTO_SERVER=FALSE
+    username: sa
+    password:
+    driver-class-name: org.h2.Driver
+    hikari:
+      pool-name: fsconsole-pool
+      maximum-pool-size: 10
+      minimum-idle: 2
+      connection-timeout: 5000
+      validation-timeout: 3000
+  jackson:
+    deserialization:
+      # 请求体中省略的布尔/数值字段按默认值处理（如 confirmed 缺省为 false）
+      fail-on-null-for-primitives: false
+      fail-on-unknown-properties: false
+  flyway:
+    enabled: true
+    locations: classpath:db/migration/{vendor}
+    baseline-on-migrate: true
+
+mybatis-plus:
+  configuration:
+    map-underscore-to-camel-case: true
+    default-statement-timeout: 30
+  global-config:
+    banner: false
+    db-config:
+      id-type: auto
+
+fsconsole:
+  # 数据目录（H2 数据文件、密钥文件）
+  data-dir: ./data
+  # 日志目录（应用日志、审计回退日志），见 logback-spring.xml
+  log-dir: ./logs
+  security:
+    # ESL 密码加密密钥（Base64 编码的 32 字节）。为空时首次启动自动生成到 ${data-dir}/secret.key
+    secret-key:
+    # 初始管理员 admin 的密码。为空时随机生成并在首次启动日志中打印一次
+    init-admin-password:
+  # 以下为底层参数；超时、并发、采集周期、缓存、保留期限等运维参数在「系统设置」页面中配置（存储于 sys_setting）
+  esl:
+    job-timeout: 5m
+    reconnect-initial-delay: 1s
+    # 启动时各节点建立连接的间隔，避免同时连接所有节点
+    startup-stagger: 300ms
+    # 共享 Netty IO 线程数，0 表示由 esl-client 自行决定
+    io-threads: 0

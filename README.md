@@ -1,0 +1,141 @@
+# FreeSWITCH Console
+
+基于 ESL 的 FreeSWITCH 多节点可视化运维管理平台（V1.0 核心运维管理）。
+
+A lightweight web-based console for managing, operating, and monitoring multiple FreeSWITCH nodes via ESL.
+
+## V1.0 功能
+
+| 模块 | 内容 |
+| --- | --- |
+| 工作台 | 节点总数/在线/离线、Channel/Call 汇总、SPS、网关正常/异常、节点状态列表、最近 1 小时并发趋势、最近操作；按全部/分组/节点筛选；只读缓存 |
+| 节点管理 | 节点增删改、分组、标签、分步连接测试（TCP→认证→API→版本→状态）、节点详情、ESL 连接状态与变化记录、手动重连/断开、基础能力探测 |
+| ESL 连接 | 每节点命令连接 + 事件连接（HEARTBEAT、sofia::gateway_state），日志连接按需建立；指数退避自动重连；认证失败不无限重试；应用重启后自动恢复 |
+| 实时通话 | 全部/分组/节点 Channel 列表，按 UUID/主叫/被叫/状态/关键字/SIP Call-ID 搜索，UUID 跨节点定位，Channel 详情（SIP/RTP/Codec/关联 Leg/全部变量，支持过滤与复制） |
+| 通话控制 | 挂断、转接、保持/恢复、录音开始/停止、白名单内变量修改；全部二次确认 + 审计 |
+| SIP 管理 | Sofia Profile 列表与详情、网关列表与详情（按 节点+Profile+名称 定位，NOREG 不判为故障）、SIP 注册按需查询与诊断 |
+| 模块管理 | 已加载模块与接口列表 |
+| 命令控制台 | api / bgapi（Job-UUID 跟踪、区分提交与最终结果、超时）、常用命令库（参数类型校验）、风险分级与二次确认、命令历史（脱敏） |
+| 实时日志 | WebSocket 推送；多人查看同一节点共享订阅；级别/关键字过滤、自动滚动、暂停、清空、导出；限速、环形缓冲、自动停止、脱敏 |
+| 基础监控 | 各节点当前指标；1h / 24h / 7d 趋势（Channel、Call、SPS、在线节点、网关异常、ESL 耗时、重连次数） |
+| 用户权限 | RBAC（超级管理员 / 运维管理员 / 只读用户 + 自定义角色），节点范围按分组授权，后端强制校验 |
+| 操作审计 | 用户、时间、来源 IP、类型、节点、对象、参数摘要、结果、耗时；敏感信息脱敏；写库失败写入回退日志 |
+| 系统设置 | 超时、重连、采集周期、并发限制、缓存时间、日志上限、事件队列上限、保留期限等在线配置；每日低峰小批量清理 |
+
+V1.5 规划（本期未实现）：Channel 事件追踪、SIP Trace、健康检查/通话诊断/网关诊断、批量任务、告警、命令模板管理、网关运行态操作等。
+
+## 运行环境
+
+- JDK 21+
+- Maven 3.8+（构建）
+- Node.js 20+（构建前端；Maven 构建时自动调用 npm）
+
+## 构建与启动
+
+```bash
+mvn clean package
+java -jar target/freeswitch-console-1.0.0.jar
+```
+
+打开 `http://<host>:8080`，使用 `admin` 登录。首次启动时：
+
+- 若配置了 `fsconsole.security.init-admin-password`，使用该密码；
+- 否则随机生成初始密码并在启动日志中打印一次（搜索「已创建初始管理员账号」）。
+
+首次登录必须修改密码。
+
+只构建后端（跳过前端）：`mvn package -Dskip.frontend=true`。
+
+## 数据库
+
+默认 H2 文件数据库：`./data/fsconsole.mv.db`，无需额外安装。**不要让两个独立服务实例共享同一个 H2 文件。**
+
+切换 MySQL（需提前创建空库 `fsconsole`，表结构由 Flyway 自动创建）：
+
+```bash
+java -jar freeswitch-console-1.0.0.jar --spring.profiles.active=mysql \
+  --spring.datasource.url="jdbc:mysql://127.0.0.1:3306/fsconsole?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai" \
+  --spring.datasource.username=fsconsole --spring.datasource.password=******
+```
+
+也可使用环境变量 `FSCONSOLE_DB_URL` / `FSCONSOLE_DB_USER` / `FSCONSOLE_DB_PASSWORD`。迁移脚本位于 `src/main/resources/db/migration/{h2,mysql}`。
+
+## 主要配置
+
+| 配置项 | 默认值 | 说明 |
+| --- | --- | --- |
+| `server.port` | 8080 | Web 端口 |
+| `fsconsole.data-dir` | ./data | H2 数据与密钥文件目录 |
+| `fsconsole.log-dir` | ./logs | 应用日志、审计回退日志 |
+| `fsconsole.security.secret-key` | 空 | ESL 密码加密密钥（Base64 的 32 字节）。为空时自动生成 `${data-dir}/secret.key`，**请备份**，丢失后已保存的 ESL 密码无法解密 |
+| `fsconsole.security.init-admin-password` | 空 | 初始管理员密码 |
+| `fsconsole.esl.job-timeout` | 5m | bgapi 结果最长等待时间 |
+| `fsconsole.esl.startup-stagger` | 300ms | 启动时各节点建立连接的间隔 |
+
+其余运维参数（超时、并发、采集周期、缓存、日志、保留期限、可修改的 Channel 变量白名单、录音目录等）在「系统管理 → 系统设置」中在线调整。
+
+## FreeSWITCH 侧准备
+
+`autoload_configs/event_socket.conf.xml`：
+
+```xml
+<param name="listen-ip" value="0.0.0.0"/>
+<param name="listen-port" value="8021"/>
+<param name="password" value="请修改默认密码"/>
+<param name="apply-inbound-acl" value="console_acl"/>
+```
+
+并在 `acl.conf.xml` 中只允许平台所在主机访问 ESL 端口。
+
+## 低负载设计要点
+
+- 所有命令经统一调度中心（`EslCommandGateway`）：节点级有界队列、单节点并发与重查询并发限制、全局并发限制、交互优先于后台采集、超时、结果大小截断。
+- 相同请求合并在途执行并短期缓存；状态变更后使相关缓存失效。工作台与节点列表只读运行态缓存。
+- 后台只做低频轻量采集（status / 计数 / sofia xmlstatus），每个节点每个任务使用稳定错峰偏移 + 抖动，不重叠，失败指数退避；完整 Channel 列表、注册信息、模块列表等按需查询。
+- 事件连接只订阅必要事件，积压超过上限时丢弃并标记数据可能不完整、触发补采；日志限速并在无人查看时释放连接。
+- 监控指标按分钟聚合、有界队列批量写库，数据库异常时退避暂停，不影响审计写入。
+- 平台故障不影响 FreeSWITCH 呼叫业务：平台只是 ESL 客户端。
+
+## 安全要点
+
+- 命令风险分级：只读 / 一般状态变更 / 高风险 / 禁止。`system`、`bg_system`、`spawn`、脚本执行（lua/perl/python/js）、`eval`/`expand`、`sched_api`、含 `${...}` 展开表达式或换行的命令一律禁止；未登记命令按高风险处理。
+- 原始命令与可视化功能共用同一套权限映射（如 `uuid_kill` 需要 `call:hangup`），无法通过控制台绕过；状态变更与高风险操作需要服务端校验的二次确认（HTTP 428）。
+- ESL 密码 AES-GCM 加密存储，不返回前端、不写日志；日志、命令结果、审计、Channel 变量中的认证字段脱敏，日志中号码可选脱敏。
+- Session + Cookie 认证、CSRF 防护、登录失败锁定、首次登录强制改密；禁用用户/重置密码/角色变更后其会话立即失效。
+
+## 开发
+
+```bash
+# 后端
+mvn spring-boot:run -Dskip.frontend=true
+# 前端（代理 /api、/ws 到 8080）
+cd frontend && npm install && npm run dev
+```
+
+测试（含基于模拟 FreeSWITCH 的端到端测试）：
+
+```bash
+mvn test -Dskip.frontend=true
+```
+
+本地演示可启动模拟 FreeSWITCH（ESL 密码 ClueCon，启动后打印端口）：
+
+```bash
+mvn -q test-compile dependency:build-classpath -Dmdep.outputFile=target/test-cp.txt -Dmdep.includeScope=test -Dskip.frontend=true
+java -cp "target/test-classes:$(cat target/test-cp.txt)" io.github.xxd763795151.fsconsole.sim.SimulatedFreeSwitch
+```
+
+（Windows 下 classpath 分隔符为 `;`。）
+
+## 目录结构
+
+```
+src/main/java/io/github/xxd763795151/fsconsole/
+  esl/         ESL 连接管理、统一调度中心、命令风险策略、输出解析
+  collector/   后台采集调度、运行态缓存、监控指标写入
+  node/        节点、分组、标签、节点范围授权
+  call/ sip/ module/ console/ log/ monitor/ dashboard/   业务模块
+  system/      用户、角色、设置、审计
+  security/ config/ common/ retention/
+frontend/      Vue 3 + TypeScript + Element Plus
+```
