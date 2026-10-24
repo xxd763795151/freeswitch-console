@@ -14,6 +14,7 @@ A lightweight web-based console for managing, operating, and monitoring multiple
 | 实时通话 | 全部/分组/节点 Channel 列表，按 UUID/主叫/被叫/状态/关键字/SIP Call-ID 搜索，UUID 跨节点定位，Channel 详情（SIP/RTP/Codec/关联 Leg/全部变量，支持过滤与复制） |
 | 通话控制 | 挂断、转接、保持/恢复、录音开始/停止、白名单内变量修改；全部二次确认 + 审计 |
 | SIP 管理 | Sofia Profile 列表与详情、网关列表与详情（按 节点+Profile+名称 定位，NOREG 不判为故障）、SIP 注册按需查询与诊断 |
+| 终端测试 | 从 SIP 注册列表呼叫指定 Contact 并播放音频（指定次数）、同节点双终端顺序呼叫并桥接；只拨所选 Contact，不呼叫分机的其他终端；区分命令已提交 / 呼叫已建立 / 测试已结束；手动结束、最大时长由 FreeSWITCH 侧 sched_hangup 保证；断连后标记状态待确认并按 UUID 核验；权限 `sip:test:*` + 二次确认 + 审计 |
 | 模块管理 | 已加载模块与接口列表 |
 | 命令控制台 | api / bgapi（Job-UUID 跟踪、区分提交与最终结果、超时）、常用命令库（参数类型校验）、风险分级与二次确认、命令历史（脱敏） |
 | 实时日志 | WebSocket 推送；多人查看同一节点共享订阅；级别/关键字过滤、自动滚动、暂停、清空、导出；限速、环形缓冲、自动停止、脱敏 |
@@ -86,6 +87,8 @@ java -jar freeswitch-console-1.0.0.jar --spring.profiles.active=mysql \
 ```
 
 并在 `acl.conf.xml` 中只允许平台所在主机访问 ESL 端口。
+
+终端测试的音频地址是 FreeSWITCH 主机上的文件路径（FreeSWITCH 进程需有读取权限）；使用 HTTP/HTTPS 音频需节点加载 `mod_http_cache`。测试进行中平台为该节点额外建立一条 Channel 事件连接，只按 Unique-ID 接收测试通话的事件，测试结束 60 秒后自动关闭。
 
 ## 低负载设计要点
 

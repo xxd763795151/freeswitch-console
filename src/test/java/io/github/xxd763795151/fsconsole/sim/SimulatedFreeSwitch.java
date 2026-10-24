@@ -38,6 +38,43 @@ public final class SimulatedFreeSwitch implements AutoCloseable {
     private final AtomicInteger apiCount = new AtomicInteger();
     private final Instant startedAt = Instant.now().minusSeconds(3 * 86400 + 4 * 3600);
     private volatile long apiDelayMs;
+    /** 每条连接上通过 filter Unique-ID 登记的 Channel。 */
+    private final Map<FakePeer, java.util.Set<String>> uuidFilters = new ConcurrentHashMap<>();
+    /** 模拟的测试呼叫（按 Channel UUID）。 */
+    private final Map<String, SimLeg> legs = new ConcurrentHashMap<>();
+    /** 终端行为（按 Contact 用户部分），默认接听。 */
+    private final Map<String, Behavior> behaviors = new ConcurrentHashMap<>();
+
+    /** 测试呼叫中终端的行为。 */
+    public enum Behavior {
+        /** 接听；放音测试播放完成后由 FreeSWITCH 挂断，桥接测试中 B 端接听后 0.5 秒挂断。 */
+        ANSWER,
+        /** 接听后保持，直到被 uuid_kill。 */
+        HOLD,
+        REJECT,
+        NO_ANSWER,
+        /** 接听，开始播放后终端挂断。 */
+        HANGUP_DURING_PLAY
+    }
+
+    public void behavior(String user, Behavior behavior) {
+        behaviors.put(user, behavior);
+    }
+
+    public void resetBehaviors() {
+        behaviors.clear();
+    }
+
+    /** 测试呼叫中尚未挂断的 Channel。 */
+    public java.util.Set<String> liveTestLegs() {
+        java.util.Set<String> live = new java.util.HashSet<>();
+        legs.forEach((uuid, leg) -> {
+            if (!leg.ended) {
+                live.add(uuid);
+            }
+        });
+        return live;
+    }
 
     private SimulatedFreeSwitch(String password) {
         this.fake = FakeFreeSwitch.start().password(password).handler(this::handle);
@@ -125,6 +162,10 @@ public final class SimulatedFreeSwitch implements AutoCloseable {
             case "bgapi" -> {
                 String jobUuid = cmd.header("Job-UUID");
                 peer.reply("+OK Job-UUID: " + jobUuid, Map.of("Job-UUID", jobUuid));
+                if (cmd.argument().startsWith("originate ")) {
+                    originate(peer, jobUuid, cmd.argument());
+                    return true;
+                }
                 String output = api(cmd.argument());
                 timer.schedule(() -> peer.event(Map.of("Event-Name", "BACKGROUND_JOB", "Job-UUID", jobUuid,
                         "Job-Command", cmd.argument()), output), 300, TimeUnit.MILLISECONDS);
@@ -147,6 +188,19 @@ public final class SimulatedFreeSwitch implements AutoCloseable {
                 logPeers.remove(peer);
                 return false;
             }
+            case "filter" -> {
+                String[] a = cmd.argument().trim().split("\\s+");
+                java.util.Set<String> set = uuidFilters.computeIfAbsent(peer, p -> {
+                    p.closeFuture().thenRun(() -> uuidFilters.remove(p));
+                    return ConcurrentHashMap.newKeySet();
+                });
+                if (a.length >= 3 && "delete".equals(a[0]) && "Unique-ID".equals(a[1])) {
+                    set.remove(a[2]);
+                } else if (a.length >= 2 && "Unique-ID".equals(a[0])) {
+                    set.add(a[1]);
+                }
+                return false;
+            }
             default -> {
                 return false;
             }
@@ -166,11 +220,17 @@ public final class SimulatedFreeSwitch implements AutoCloseable {
             case "uuid_exists" -> t.length > 1 && channels.containsKey(t[1]) ? "true" : "false";
             case "uuid_dump" -> dump(t);
             case "uuid_kill" -> {
+                SimLeg leg = t.length > 1 ? legs.get(t[1]) : null;
+                if (leg != null && !leg.ended) {
+                    hangup(leg, t.length > 2 ? t[2] : "NORMAL_CLEARING", "send_bye");
+                    yield "+OK";
+                }
                 if (t.length > 1 && channels.remove(t[1]) != null) {
                     yield "+OK";
                 }
                 yield "-ERR No such channel!";
             }
+            case "file_exists" -> t.length > 1 && !t[1].contains("missing") ? "true" : "false";
             case "uuid_hold", "uuid_transfer", "uuid_record", "uuid_setvar" -> {
                 String uuid = t.length > 1 && !"off".equals(t[1]) ? t[1] : t.length > 2 ? t[2] : "";
                 yield channels.containsKey(uuid) ? "+OK" : "-ERR No such channel!";
@@ -296,8 +356,20 @@ public final class SimulatedFreeSwitch implements AutoCloseable {
                     String filter = t.length >= 6 ? t[5] : null;
                     StringBuilder sb = new StringBuilder("<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?>\n<profile>\n<registrations>\n");
                     if ("internal".equals(profile)) {
+                        // 与 FreeSWITCH 一致：过滤串只与 Contact 做包含匹配（contact like '%filter%'）
+                        for (String reg : List.of(
+                                // 同一分机两个 Contact（两部话机）
+                                registration("1002", "1002", "reg-1002-a", "192.168.1.30", 5060, "UDP", ""),
+                                registration("1002", "1002", "reg-1002-b", "192.168.1.31", 5062, "TCP", ";transport=tcp"),
+                                // Contact 用户部分与分机号不同（部分软电话使用随机 Contact 用户）
+                                registration("1003", "x7k2q9", "reg-1003", "192.168.1.40", 5060, "UDP", ""))) {
+                            String contact = reg.substring(reg.indexOf("<contact>"), reg.indexOf("</contact>"));
+                            if (filter == null || contact.contains(filter)) {
+                                sb.append(reg);
+                            }
+                        }
                         for (String user : List.of("1000", "1001")) {
-                            if (filter == null || user.contains(filter) || filter.startsWith(user)) {
+                            if (filter == null || ("sip:" + user + "@192.168.1.20:5060").contains(filter)) {
                                 sb.append("<registration><call-id>reg-").append(user).append("</call-id><user>").append(user)
                                         .append("@192.168.1.5</user><contact>\"").append(user).append("\" &lt;sip:").append(user)
                                         .append("@192.168.1.20:5060&gt;</contact><agent>Yealink SIP-T46S</agent>")
@@ -319,6 +391,207 @@ public final class SimulatedFreeSwitch implements AutoCloseable {
             }
         }
         return "-ERR Usage: sofia ...";
+    }
+
+    private static String registration(String user, String contactUser, String callId, String ip, int port,
+                                       String transport, String uriParams) {
+        return "<registration><call-id>" + callId + "</call-id><user>" + user + "@192.168.1.5</user><contact>\"" + user
+                + "\" &lt;sip:" + contactUser + "@" + ip + ":" + port + uriParams + "&gt;</contact><agent>Sim Phone</agent>"
+                + "<status>Registered(" + transport + ")(unknown) EXP(2099-01-01 00:00:00) EXPSECS(3540)</status>"
+                + "<ping-status>Unknown</ping-status><host>sim-fs</host><network-ip>" + ip + "</network-ip><network-port>"
+                + port + "</network-port><sip-auth-user>" + user + "</sip-auth-user><sip-auth-realm>192.168.1.5</sip-auth-realm>"
+                + "</registration>\n";
+    }
+
+    // ------------------------------------------------------------------ test calls (originate)
+
+    private static final java.util.regex.Pattern ORIGINATION_UUID = java.util.regex.Pattern.compile("origination_uuid=([0-9a-f\\-]{36})");
+    private static final java.util.regex.Pattern DIAL_USER = java.util.regex.Pattern.compile("sofia/[^/]+/sips?:([^@]+)@");
+    private static final long STEP_MS = 60;
+
+    private static final class SimLeg {
+        final String uuid;
+        final String user;
+        volatile boolean answered;
+        volatile boolean ended;
+        volatile SimLeg other;
+
+        SimLeg(String uuid, String user) {
+            this.uuid = uuid;
+            this.user = user;
+        }
+    }
+
+    /** 模拟 originate：先呼叫 A 端，按终端行为推进；A 接听后执行 playback / loop_playback / bridge。 */
+    private void originate(FakePeer jobPeer, String jobUuid, String line) {
+        java.util.regex.Matcher um = ORIGINATION_UUID.matcher(line);
+        java.util.regex.Matcher dm = DIAL_USER.matcher(line);
+        if (!um.find() || !dm.find()) {
+            jobResult(jobPeer, jobUuid, line, "-ERR INVALID_URL\n");
+            return;
+        }
+        SimLeg a = new SimLeg(um.group(1), dm.group(1));
+        legs.put(a.uuid, a);
+        int bridgeAt = line.indexOf("&bridge(");
+        SimLeg b = null;
+        if (bridgeAt > 0 && um.find(bridgeAt) && dm.find(bridgeAt)) {
+            b = new SimLeg(um.group(1), dm.group(1));
+            a.other = b;
+            b.other = a;
+        }
+        SimLeg bLeg = b;
+        Behavior behavior = behaviors.getOrDefault(a.user, Behavior.ANSWER);
+        later(1, () -> emit(a, "CHANNEL_PROGRESS", Map.of()));
+        switch (behavior) {
+            case REJECT -> later(2, () -> {
+                hangup(a, "CALL_REJECTED", "recv_refuse");
+                jobResult(jobPeer, jobUuid, line, "-ERR CALL_REJECTED\n");
+            });
+            case NO_ANSWER -> later(2, () -> {
+                hangup(a, "NO_ANSWER", "send_cancel");
+                jobResult(jobPeer, jobUuid, line, "-ERR NO_ANSWER\n");
+            });
+            default -> later(2, () -> {
+                if (a.ended) {
+                    jobResult(jobPeer, jobUuid, line, "-ERR ORIGINATOR_CANCEL\n");
+                    return;
+                }
+                answer(a);
+                jobResult(jobPeer, jobUuid, line, "+OK " + a.uuid + "\n");
+                if (bLeg != null) {
+                    callB(a, bLeg);
+                } else if (behavior != Behavior.HOLD) {
+                    play(a, line, behavior);
+                }
+            });
+        }
+    }
+
+    private void play(SimLeg a, String line, Behavior behavior) {
+        java.util.regex.Matcher lm = java.util.regex.Pattern.compile("&(loop_playback|playback)\\((?:\\+(\\d+) )?([^)]+)\\)").matcher(line);
+        if (!lm.find()) {
+            return;
+        }
+        String app = lm.group(1);
+        int loops = lm.group(2) == null ? 1 : Integer.parseInt(lm.group(2));
+        String file = lm.group(3);
+        if (file.contains("missing")) {
+            later(1, () -> {
+                emit(a, "CHANNEL_EXECUTE_COMPLETE", Map.of("Application", app, "Application-Response", "FILE NOT FOUND"));
+                hangup(a, "NORMAL_CLEARING", "send_bye");
+            });
+            return;
+        }
+        if (behavior == Behavior.HANGUP_DURING_PLAY) {
+            later(1, () -> emit(a, "PLAYBACK_START", Map.of("Playback-File-Path", file)));
+            later(2, () -> hangup(a, "NORMAL_CLEARING", "recv_bye"));
+            return;
+        }
+        for (int i = 0; i < loops; i++) {
+            later(1 + 2 * i, () -> emit(a, "PLAYBACK_START", Map.of("Playback-File-Path", file)));
+            later(2 + 2 * i, () -> emit(a, "PLAYBACK_STOP", Map.of("Playback-File-Path", file, "Playback-Status", "done")));
+        }
+        later(1 + 2 * loops, () -> emit(a, "CHANNEL_EXECUTE_COMPLETE", Map.of("Application", app, "Application-Response", "FILE PLAYED")));
+        later(2 + 2 * loops, () -> hangup(a, "NORMAL_CLEARING", "send_bye"));
+    }
+
+    private void callB(SimLeg a, SimLeg b) {
+        legs.put(b.uuid, b);
+        Behavior behavior = behaviors.getOrDefault(b.user, Behavior.ANSWER);
+        later(1, () -> emit(b, "CHANNEL_PROGRESS", Map.of()));
+        later(3, () -> {
+            if (a.ended || b.ended) {
+                return;
+            }
+            switch (behavior) {
+                case REJECT, NO_ANSWER -> {
+                    String cause = behavior == Behavior.REJECT ? "CALL_REJECTED" : "NO_ANSWER";
+                    b.ended = true;
+                    emit(b, "CHANNEL_HANGUP_COMPLETE", Map.of("Hangup-Cause", cause,
+                            "variable_sip_hangup_disposition", "recv_refuse"));
+                    emit(a, "CHANNEL_EXECUTE_COMPLETE", Map.of("Application", "bridge",
+                            "variable_originate_disposition", cause));
+                    hangup(a, "NORMAL_CLEARING", "send_bye");
+                }
+                default -> {
+                    answer(b);
+                    emit(a, "CHANNEL_BRIDGE", Map.of("Other-Leg-Unique-ID", b.uuid));
+                    if (behavior == Behavior.ANSWER) {
+                        later(8, () -> hangup(b, "NORMAL_CLEARING", "recv_bye"));
+                    }
+                }
+            }
+        });
+    }
+
+    private void answer(SimLeg leg) {
+        leg.answered = true;
+        Map<String, String> c = new LinkedHashMap<>();
+        c.put("uuid", leg.uuid);
+        c.put("direction", "outbound");
+        c.put("created", java.time.LocalDateTime.now().withNano(0).toString().replace('T', ' '));
+        c.put("created_epoch", String.valueOf(Instant.now().getEpochSecond()));
+        c.put("name", "sofia/internal/sip:" + leg.user + "@sim");
+        c.put("state", "CS_EXECUTE");
+        c.put("cid_name", "FSConsoleTest");
+        c.put("cid_num", "0000");
+        c.put("dest", leg.user);
+        c.put("read_codec", "PCMA");
+        c.put("write_codec", "PCMA");
+        c.put("callstate", "ACTIVE");
+        c.put("call_uuid", leg.uuid);
+        channels.put(leg.uuid, c);
+        emit(leg, "CHANNEL_ANSWER", Map.of());
+    }
+
+    /** 挂断一条腿；桥接中的另一条腿随之挂断。 */
+    private void hangup(SimLeg leg, String cause, String disposition) {
+        if (leg.ended) {
+            return;
+        }
+        leg.ended = true;
+        channels.remove(leg.uuid);
+        emit(leg, "CHANNEL_HANGUP_COMPLETE", Map.of("Hangup-Cause", cause, "variable_sip_hangup_disposition", disposition));
+        SimLeg other = leg.other;
+        if (other != null && !other.ended && (other.answered || legs.containsKey(other.uuid))) {
+            // A 先挂断时，未接听的 B 被取消
+            String otherCause = other.answered ? "NORMAL_CLEARING" : "ORIGINATOR_CANCEL";
+            other.ended = true;
+            channels.remove(other.uuid);
+            emit(other, "CHANNEL_HANGUP_COMPLETE", Map.of("Hangup-Cause", otherCause,
+                    "variable_sip_hangup_disposition", "send_bye"));
+        }
+    }
+
+    private void emit(SimLeg leg, String name, Map<String, String> extra) {
+        if (leg.ended && !"CHANNEL_HANGUP_COMPLETE".equals(name)) {
+            return;
+        }
+        Map<String, String> h = new LinkedHashMap<>();
+        h.put("Event-Name", name);
+        h.put("Unique-ID", leg.uuid);
+        h.putAll(extra);
+        uuidFilters.forEach((peer, set) -> {
+            if (peer.isOpen() && set.contains(leg.uuid)) {
+                peer.event(h, null);
+            }
+        });
+    }
+
+    private void jobResult(FakePeer peer, String jobUuid, String command, String body) {
+        if (peer.isOpen()) {
+            peer.event(Map.of("Event-Name", "BACKGROUND_JOB", "Job-UUID", jobUuid, "Job-Command", "originate"), body);
+        }
+    }
+
+    private void later(int steps, Runnable r) {
+        timer.schedule(() -> {
+            try {
+                r.run();
+            } catch (RuntimeException e) {
+                e.printStackTrace();
+            }
+        }, steps * STEP_MS, TimeUnit.MILLISECONDS);
     }
 
     private static String gateway(String name, String state, String status, String ip) {

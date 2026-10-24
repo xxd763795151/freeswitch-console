@@ -10,6 +10,8 @@ import io.github.xxd763795151.fsconsole.console.CommandHistoryEntity;
 import io.github.xxd763795151.fsconsole.console.CommandHistoryMapper;
 import io.github.xxd763795151.fsconsole.node.entity.NodeConnLogEntity;
 import io.github.xxd763795151.fsconsole.node.mapper.NodeConnLogMapper;
+import io.github.xxd763795151.fsconsole.siptest.SipTestTaskEntity;
+import io.github.xxd763795151.fsconsole.siptest.SipTestTaskMapper;
 import io.github.xxd763795151.fsconsole.system.audit.AuditEntity;
 import io.github.xxd763795151.fsconsole.system.audit.AuditMapper;
 import io.github.xxd763795151.fsconsole.system.audit.AuditService;
@@ -46,6 +48,7 @@ public class RetentionService {
     private final CommandHistoryMapper historyMapper;
     private final MetricSampleMapper metricMapper;
     private final NodeConnLogMapper connLogMapper;
+    private final SipTestTaskMapper sipTestMapper;
     private final SettingsService settings;
     private final AuditService auditService;
     private final AtomicBoolean running = new AtomicBoolean();
@@ -55,11 +58,13 @@ public class RetentionService {
     private final int minuteOffset = (int) (Math.random() * 50) + 5;
 
     public RetentionService(AuditMapper auditMapper, CommandHistoryMapper historyMapper, MetricSampleMapper metricMapper,
-                            NodeConnLogMapper connLogMapper, SettingsService settings, AuditService auditService) {
+                            NodeConnLogMapper connLogMapper, SipTestTaskMapper sipTestMapper, SettingsService settings,
+                            AuditService auditService) {
         this.auditMapper = auditMapper;
         this.historyMapper = historyMapper;
         this.metricMapper = metricMapper;
         this.connLogMapper = connLogMapper;
+        this.sipTestMapper = sipTestMapper;
         this.settings = settings;
         this.auditService = auditService;
     }
@@ -113,6 +118,12 @@ public class RetentionService {
                     Wrappers.<NodeConnLogEntity>lambdaQuery().select(NodeConnLogEntity::getId)
                             .lt(NodeConnLogEntity::getCreatedAt, now.minusDays(settings.intValue(Setting.RETENTION_CONN_LOG_DAYS))),
                     ids -> Wrappers.<NodeConnLogEntity>lambdaQuery().in(NodeConnLogEntity::getId, ids));
+            // 只清理已结束的测试任务
+            completed &= purge("终端测试记录", deleted, deadline, sipTestMapper, SipTestTaskEntity::getId,
+                    Wrappers.<SipTestTaskEntity>lambdaQuery().select(SipTestTaskEntity::getId)
+                            .isNotNull(SipTestTaskEntity::getResult)
+                            .lt(SipTestTaskEntity::getStartedAt, now.minusDays(settings.intValue(Setting.RETENTION_SIP_TEST_DAYS))),
+                    ids -> Wrappers.<SipTestTaskEntity>lambdaQuery().in(SipTestTaskEntity::getId, ids));
         } catch (RuntimeException e) {
             error = e.getMessage();
             completed = false;

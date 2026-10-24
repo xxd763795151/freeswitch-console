@@ -270,6 +270,35 @@ public class NodeConnectionManager implements NodeSession.Callbacks, EslTranspor
         return new LogConnection(nodeId, client);
     }
 
+    /**
+     * 打开 Channel 事件连接（按 Unique-ID 过滤）。调用方负责在不需要时关闭。
+     *
+     * @param onEvent   事件回调（ESL worker 线程，不得阻塞）
+     * @param onDropped 积压丢弃事件时回调
+     * @param onReady   连接就绪状态变化回调（断开期间的事件会丢失）
+     */
+    public ChannelEventConnection openChannelEvents(long nodeId, Consumer<EslEvent> onEvent, Runnable onDropped,
+                                                    Consumer<Boolean> onReady) {
+        NodeInfo node = directory.find(nodeId).orElseThrow(() -> BizException.notFound("节点不存在"));
+        if (!node.enabled()) {
+            throw BizException.badRequest("节点已禁用");
+        }
+        InboundClient client = factory.channelEventClient(endpointOf(node), new EslMetrics() {
+            @Override
+            public void eventDropped(String eventName) {
+                onDropped.run();
+            }
+        });
+        client.addEventListener(onEvent::accept);
+        client.addStateListener((from, to, cause) -> onReady.accept(client.isReady()));
+        CompletableFuture<Void> connected = client.connect();
+        connected.exceptionally(e -> {
+            log.warn("节点 {} Channel 事件连接失败: {}", node.name(), NodeSession.describe(e));
+            return null;
+        });
+        return new ChannelEventConnection(nodeId, client, connected);
+    }
+
     // ------------------------------------------------------------------ callbacks
 
     @Override

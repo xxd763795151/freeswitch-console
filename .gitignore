@@ -49,6 +49,9 @@ application-local.yml
 application-local.yaml
 application-local.properties
 
+# Local AI tool configuration
+.claude/
+
 # IDE and editor files
 .idea/
 *.iml
@@ -77,3 +80,4 @@ Desktop.ini
 
 # Local project documents
 /freeswitch-console PRD.md
+/FreeSWITCH Console SIP 终端测试操作 PRD.md

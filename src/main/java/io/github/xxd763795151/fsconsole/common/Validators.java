@@ -17,6 +17,9 @@ public final class Validators {
     public static final Pattern FILE_NAME = Pattern.compile("^[A-Za-z0-9_\\-.]{1,128}\\.(wav|mp3|ogg)$");
     /** SIP 用户/域查询字符串。 */
     public static final Pattern SIP_TOKEN = Pattern.compile("^[A-Za-z0-9_+.@\\-]{1,128}$");
+    /** 测试主叫名称：不含空格、逗号、引号、括号等会破坏 originate 参数的字符。 */
+    public static final Pattern CALLER_ID_NAME = Pattern.compile("^[\\p{L}\\p{N}_.\\-]{1,32}$");
+    public static final Pattern CALLER_ID_NUMBER = Pattern.compile("^[0-9+*#]{1,32}$");
 
     private Validators() {
     }

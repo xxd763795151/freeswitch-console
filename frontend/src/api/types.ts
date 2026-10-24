@@ -202,6 +202,94 @@ export interface ChannelRow {
   fields: Record<string, string>
 }
 
+export interface Registration {
+  profile: string
+  callId: string
+  user: string
+  contact: string
+  agent: string
+  status: string
+  expires: string | null
+  expiresInSeconds: number | null
+  pingStatus: string
+  networkIp: string
+  networkPort: string
+  sipAuthUser: string
+  sipAuthRealm: string
+  host: string | null
+}
+
+export interface RegistrationRow {
+  nodeId: number
+  nodeName: string
+  registration: Registration
+}
+
+/** 注册列表中的一条记录：节点 + Profile + 用户 + Call-ID + Contact 共同确定一个终端 */
+export interface SipTestTarget {
+  nodeId: number
+  profile: string
+  user: string
+  callId: string
+  contact: string
+}
+
+export interface SipTestLeg {
+  profile: string
+  user: string
+  contact: string
+  callId: string
+  uuid: string
+  ringTimeoutSec: number | null
+  answeredAt: string | null
+  hangupCause: string | null
+  detail: string | null
+}
+
+export type SipTestPhase = 'SUBMITTED' | 'RINGING_A' | 'ANSWERED_A' | 'PLAYING' | 'PLAYED' | 'CALLING_B' | 'RINGING_B' | 'ANSWERED_B' | 'BRIDGED'
+export type SipTestResult = 'COMPLETED' | 'INTERRUPTED' | 'CANCELLED' | 'TIMEOUT' | 'FAILED' | 'UNKNOWN'
+
+export interface SipTestTask {
+  id: number
+  type: 'PLAYBACK' | 'BRIDGE'
+  phase: SipTestPhase
+  result: SipTestResult | null
+  active: boolean
+  unconfirmed: boolean
+  stage: 'SUBMITTED' | 'ESTABLISHED' | 'FINISHED'
+  resultMsg: string | null
+  userId: number | null
+  username: string | null
+  nodeId: number
+  nodeName: string
+  a: SipTestLeg
+  b: SipTestLeg | null
+  audio: string | null
+  loops: number | null
+  playedCount: number | null
+  maxDurationSec: number
+  callerIdName: string
+  callerIdNumber: string
+  jobUuid: string | null
+  bridgedAt: string | null
+  startedAt: string
+  endedAt: string | null
+  durationMs: number | null
+}
+
+export interface SipTestOptions {
+  nodeId: number
+  nodeName: string
+  httpAudio: boolean | null
+  maxLoops: number
+  defaultRingTimeoutSec: number
+  maxRingTimeoutSec: number
+  defaultMaxDurationSec: number
+  maxDurationSec: number
+  callerIdName: string
+  callerIdNumber: string
+}
+
 export interface Series {
   name: string
   data: Array<[number, number | null]>

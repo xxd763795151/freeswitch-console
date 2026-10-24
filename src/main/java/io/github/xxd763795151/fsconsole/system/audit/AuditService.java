@@ -47,6 +47,15 @@ public class AuditService {
         record(entity, opType, nodeId, target, detail, success, result, durationMs);
     }
 
+    /** 异步完成的操作（例如终端测试结束）没有登录上下文，以发起人身份记录。 */
+    public void recordFor(Long userId, String username, String opType, Long nodeId, String target, String detail,
+                          boolean success, String result, long durationMs) {
+        AuditEntity entity = new AuditEntity();
+        entity.setUserId(userId);
+        entity.setUsername(MaskUtils.truncate(username, 64));
+        record(entity, opType, nodeId, target, detail, success, result, durationMs);
+    }
+
     /** 未登录场景（例如登录失败）指定用户名。 */
     public void recordAs(String username, String opType, String detail, boolean success, String result) {
         AuditEntity entity = new AuditEntity();

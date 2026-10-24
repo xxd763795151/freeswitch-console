@@ -46,6 +46,15 @@ public enum Setting {
     CALL_RECORDING_DIR("call.recordingDir", "通话控制", "录音文件目录(FreeSWITCH 主机上的路径)", Type.STRING,
             "/var/lib/freeswitch/recordings", 0, 0, Apply.IMMEDIATE),
 
+    // SIP 终端测试
+    SIP_TEST_NODE_CONCURRENCY("sipTest.nodeConcurrency", "SIP 终端测试", "单节点同时进行的测试数", Type.INT, "2", 1, 20, Apply.IMMEDIATE),
+    SIP_TEST_GLOBAL_CONCURRENCY("sipTest.globalConcurrency", "SIP 终端测试", "全局同时进行的测试数", Type.INT, "10", 1, 200, Apply.IMMEDIATE),
+    SIP_TEST_MAX_LOOPS("sipTest.maxLoops", "SIP 终端测试", "最大播放次数", Type.INT, "100", 1, 1000, Apply.IMMEDIATE),
+    SIP_TEST_MAX_DURATION_SEC("sipTest.maxDurationSec", "SIP 终端测试", "最大测试时长上限(秒)", Type.INT, "600", 30, 7200, Apply.IMMEDIATE),
+    SIP_TEST_MAX_RING_TIMEOUT_SEC("sipTest.maxRingTimeoutSec", "SIP 终端测试", "振铃超时上限(秒)", Type.INT, "60", 5, 300, Apply.IMMEDIATE),
+    SIP_TEST_CALLER_ID_NUMBER("sipTest.callerIdNumber", "SIP 终端测试", "测试主叫号码", Type.STRING, "0000", 0, 0, Apply.IMMEDIATE),
+    SIP_TEST_CALLER_ID_NAME("sipTest.callerIdName", "SIP 终端测试", "测试主叫名称", Type.STRING, "FSConsoleTest", 0, 0, Apply.IMMEDIATE),
+
     // 监控
     METRIC_QUEUE_CAPACITY("metric.queueCapacity", "监控", "监控写入队列上限(满时丢弃最旧采样)", Type.INT, "10000", 100, 200000, Apply.RESTART),
 
@@ -54,6 +63,7 @@ public enum Setting {
     RETENTION_COMMAND_DAYS("retention.commandHistoryDays", "数据保留", "命令历史保留(天)", Type.INT, "90", 1, 3650, Apply.IMMEDIATE),
     RETENTION_METRIC_DAYS("retention.metricDays", "数据保留", "监控指标保留(天)", Type.INT, "7", 1, 365, Apply.IMMEDIATE),
     RETENTION_CONN_LOG_DAYS("retention.connLogDays", "数据保留", "连接状态记录保留(天)", Type.INT, "30", 1, 365, Apply.IMMEDIATE),
+    RETENTION_SIP_TEST_DAYS("retention.sipTestDays", "数据保留", "终端测试记录保留(天)", Type.INT, "90", 1, 3650, Apply.IMMEDIATE),
     RETENTION_BATCH_SIZE("retention.batchSize", "数据保留", "清理每批删除条数", Type.INT, "1000", 100, 10000, Apply.IMMEDIATE),
     RETENTION_HOUR("retention.hour", "数据保留", "每日清理时间(小时 0-23)", Type.INT, "3", 0, 23, Apply.IMMEDIATE);
 

@@ -646,8 +646,254 @@ class ConsoleIntegrationTest {
         metricMapper.insert(s);
     }
 
+    // ------------------------------------------------------------------ SIP 终端测试
+
+    /** 注册列表中的一条记录作为测试目标。 */
+    private java.util.Map<String, Object> target(String user, String callId) throws Exception {
+        // user 为 null 时不过滤（FreeSWITCH 的过滤串只匹配 Contact）
+        Resp resp = admin.get("/sip/registrations?nodeId=" + nodeId + "&profile=internal&refresh=true"
+                + (user == null ? "" : "&user=" + user));
+        JsonNode rows = resp.data().path("rows");
+        for (JsonNode row : rows) {
+            JsonNode r = row.path("registration");
+            if (r.path("callId").asString().equals(callId)) {
+                return java.util.Map.of("nodeId", row.path("nodeId").asLong(), "profile", r.path("profile").asString(),
+                        "user", r.path("user").asString(), "callId", callId, "contact", r.path("contact").asString());
+            }
+        }
+        throw new AssertionError("registration not found: " + callId + " in " + resp.body());
+    }
+
+    private static java.util.Map<String, Object> body(Object... kv) {
+        java.util.Map<String, Object> m = new java.util.LinkedHashMap<>();
+        for (int i = 0; i < kv.length; i += 2) {
+            m.put((String) kv[i], kv[i + 1]);
+        }
+        m.putIfAbsent("requestId", java.util.UUID.randomUUID().toString());
+        return m;
+    }
+
+    private JsonNode task(long id) {
+        try {
+            return admin.get("/sip/tests/" + id).data();
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private JsonNode awaitFinished(long id) throws InterruptedException {
+        await(() -> !task(id).path("result").isNull(), Duration.ofSeconds(10));
+        return task(id);
+    }
+
+    private long originates() {
+        return sim.received().stream().filter(l -> l.contains("originate ")).count();
+    }
+
     @Test
-    @Order(16)
+    @Order(20)
+    void playbackTestCallsContactAndCountsPlays() throws Exception {
+        java.util.Map<String, Object> target = target("1000", "reg-1000");
+        long before = originates();
+        java.util.Map<String, Object> req = body("target", target, "audio", "/usr/share/freeswitch/sounds/test.wav",
+                "loops", 3);
+        Resp unconfirmed = admin.post("/sip/tests/playback", req);
+        assertThat(unconfirmed.status()).as(unconfirmed.body().toString()).isEqualTo(428);
+        assertThat(originates()).isEqualTo(before);
+
+        req.put("confirmed", true);
+        Resp submitted = admin.post("/sip/tests/playback", req);
+        assertThat(submitted.status()).as(submitted.body().toString()).isEqualTo(200);
+        long id = submitted.data().path("id").asLong();
+        // 提交成功只代表命令已提交，不代表播放成功
+        assertThat(submitted.data().path("result").isNull()).isTrue();
+        assertThat(submitted.data().path("active").asBoolean()).isTrue();
+
+        JsonNode done = awaitFinished(id);
+        assertThat(done.path("result").asString()).as(done.toString()).isEqualTo("COMPLETED");
+        assertThat(done.path("playedCount").asInt()).isEqualTo(3);
+        assertThat(done.path("stage").asString()).isEqualTo("FINISHED");
+        assertThat(done.path("a").path("answeredAt").isNull()).isFalse();
+        assertThat(done.path("resultMsg").asString()).contains("播放完成");
+
+        String originate = sim.received().stream().filter(l -> l.contains("originate ")).reduce((a, b) -> b).orElseThrow();
+        assertThat(originate).contains("sofia/internal/sip:1000@192.168.1.20:5060;transport=udp")
+                .contains("'&loop_playback(+3 /usr/share/freeswitch/sounds/test.wav)'")
+                .contains("origination_uuid=" + done.path("a").path("uuid").asString())
+                .doesNotContain("user/1000");
+
+        // 重复提交返回已有任务，不会重复呼叫
+        long count = originates();
+        Resp dup = admin.post("/sip/tests/playback", req);
+        assertThat(dup.data().path("id").asLong()).isEqualTo(id);
+        assertThat(originates()).isEqualTo(count);
+
+        await(() -> {
+            try {
+                return admin.get("/audits?opType=SIP_TEST_RESULT").data().path("total").asInt() >= 1;
+            } catch (Exception e) {
+                return false;
+            }
+        }, Duration.ofSeconds(5));
+        assertThat(admin.get("/audits?opType=SIP_TEST_PLAYBACK").data().path("total").asInt()).isGreaterThanOrEqualTo(1);
+        assertThat(admin.get("/sip/tests?callId=reg-1000&profile=internal").data().path("total").asInt()).isEqualTo(1);
+    }
+
+    @Test
+    @Order(19)
+    void contactUserDifferentFromExtensionIsStillFound() throws Exception {
+        // Contact 为 sip:x7k2q9@...，按用户部分过滤查不到，需退回查询整个 Profile 后精确匹配
+        java.util.Map<String, Object> target = target(null, "reg-1003");
+        Resp submitted = admin.post("/sip/tests/playback", body("target", target, "audio", "/tmp/a.wav", "confirmed", true));
+        assertThat(submitted.status()).as(submitted.body().toString()).isEqualTo(200);
+        JsonNode done = awaitFinished(submitted.data().path("id").asLong());
+        assertThat(done.path("result").asString()).isEqualTo("COMPLETED");
+        String originate = sim.received().stream().filter(l -> l.contains("originate ")).reduce((a, b) -> b).orElseThrow();
+        assertThat(originate).contains("sofia/internal/sip:x7k2q9@192.168.1.40:5060");
+    }
+
+    @Test
+    @Order(21)
+    void playbackFailuresAreExplained() throws Exception {
+        java.util.Map<String, Object> target = target("1001", "reg-1001");
+        Resp missing = admin.post("/sip/tests/playback", body("target", target, "audio", "/tmp/missing.wav",
+                "confirmed", true));
+        assertThat(missing.status()).isEqualTo(400);
+        assertThat(missing.body().path("message").asString()).contains("不存在该文件");
+
+        Resp injection = admin.post("/sip/tests/playback", body("target", target, "audio", "/tmp/a.wav' &park",
+                "confirmed", true));
+        assertThat(injection.status()).isEqualTo(400);
+
+        sim.behavior("1001", SimulatedFreeSwitch.Behavior.REJECT);
+        try {
+            long rejected = admin.post("/sip/tests/playback", body("target", target, "audio", "/tmp/a.wav",
+                    "confirmed", true)).data().path("id").asLong();
+            JsonNode r = awaitFinished(rejected);
+            assertThat(r.path("result").asString()).isEqualTo("FAILED");
+            assertThat(r.path("resultMsg").asString()).contains("未进入播放").contains("CALL_REJECTED");
+            assertThat(r.path("playedCount").isNull()).isTrue();
+
+            sim.behavior("1001", SimulatedFreeSwitch.Behavior.HANGUP_DURING_PLAY);
+            long interrupted = admin.post("/sip/tests/playback", body("target", target, "audio", "/tmp/a.wav",
+                    "loops", 2, "confirmed", true)).data().path("id").asLong();
+            JsonNode i = awaitFinished(interrupted);
+            assertThat(i.path("result").asString()).as(i.toString()).isEqualTo("INTERRUPTED");
+            assertThat(i.path("resultMsg").asString()).contains("播放中断");
+        } finally {
+            sim.resetBehaviors();
+        }
+
+        Resp gone = admin.post("/sip/tests/playback", body("target", java.util.Map.of("nodeId", nodeId, "profile", "internal",
+                "user", "1001@192.168.1.5", "callId", "reg-expired", "contact", "<sip:1001@192.168.1.20:5060>"),
+                "audio", "/tmp/a.wav", "confirmed", true));
+        assertThat(gone.status()).isEqualTo(409);
+        assertThat(gone.body().path("message").asString()).contains("请刷新");
+    }
+
+    @Test
+    @Order(22)
+    void multiContactTargetsOnlyTheChosenPhoneAndCanBeStopped() throws Exception {
+        sim.behavior("1002", SimulatedFreeSwitch.Behavior.HOLD);
+        try {
+            java.util.Map<String, Object> phoneB = target("1002", "reg-1002-b");
+            Resp submitted = admin.post("/sip/tests/playback", body("target", phoneB, "audio", "/tmp/a.wav",
+                    "confirmed", true));
+            assertThat(submitted.status()).as(submitted.body().toString()).isEqualTo(200);
+            long id = submitted.data().path("id").asLong();
+            await(() -> task(id).path("stage").asString().equals("ESTABLISHED"), Duration.ofSeconds(5));
+
+            String originate = sim.received().stream().filter(l -> l.contains("originate ")).reduce((a, b) -> b).orElseThrow();
+            assertThat(originate).contains("sip:1002@192.168.1.31:5062;transport=tcp").doesNotContain("192.168.1.30");
+
+            Resp again = admin.post("/sip/tests/playback", body("target", phoneB, "audio", "/tmp/a.wav", "confirmed", true));
+            assertThat(again.status()).isEqualTo(409);
+
+            assertThat(admin.post("/sip/tests/" + id + "/stop", null).status()).isEqualTo(428);
+            Resp stop = admin.post("/sip/tests/" + id + "/stop", java.util.Map.of("confirmed", true));
+            assertThat(stop.status()).as(stop.body().toString()).isEqualTo(200);
+            JsonNode done = awaitFinished(id);
+            assertThat(done.path("result").asString()).isEqualTo("CANCELLED");
+            assertThat(sim.liveTestLegs()).isEmpty();
+            assertThat(admin.post("/sip/tests/" + id + "/stop", java.util.Map.of("confirmed", true)).status()).isEqualTo(409);
+        } finally {
+            sim.resetBehaviors();
+        }
+    }
+
+    @Test
+    @Order(23)
+    void bridgeTestCallsAThenBAndCleansUp() throws Exception {
+        java.util.Map<String, Object> a = target("1000", "reg-1000");
+        java.util.Map<String, Object> b = target("1001", "reg-1001");
+        Resp same = admin.post("/sip/tests/bridge", body("a", a, "b", a, "confirmed", true));
+        assertThat(same.status()).isEqualTo(400);
+
+        Resp unconfirmed = admin.post("/sip/tests/bridge", body("a", a, "b", b));
+        assertThat(unconfirmed.status()).isEqualTo(428);
+
+        long ok = admin.post("/sip/tests/bridge", body("a", a, "b", b, "confirmed", true)).data().path("id").asLong();
+        JsonNode bridged = awaitFinished(ok);
+        assertThat(bridged.path("result").asString()).as(bridged.toString()).isEqualTo("COMPLETED");
+        assertThat(bridged.path("bridgedAt").isNull()).isFalse();
+        assertThat(bridged.path("b").path("answeredAt").isNull()).isFalse();
+        // 模拟器中 B 端终端先挂断（recv_bye），A 端随之由 FreeSWITCH 挂断
+        assertThat(bridged.path("resultMsg").asString()).contains("桥接成功").contains("B 端先挂断");
+        String originate = sim.received().stream().filter(l -> l.contains("originate ")).reduce((x, y) -> y).orElseThrow();
+        assertThat(originate).contains("&bridge({origination_uuid=" + bridged.path("b").path("uuid").asString());
+
+        sim.behavior("1001", SimulatedFreeSwitch.Behavior.REJECT);
+        try {
+            long rejected = admin.post("/sip/tests/bridge", body("a", a, "b", b, "confirmed", true)).data().path("id").asLong();
+            JsonNode r = awaitFinished(rejected);
+            assertThat(r.path("result").asString()).isEqualTo("FAILED");
+            assertThat(r.path("resultMsg").asString()).contains("B 端未接通");
+            assertThat(r.path("bridgedAt").isNull()).isTrue();
+            assertThat(sim.liveTestLegs()).isEmpty();
+        } finally {
+            sim.resetBehaviors();
+        }
+        assertThat(admin.get("/audits?opType=SIP_TEST_BRIDGE").data().path("total").asInt()).isGreaterThanOrEqualTo(2);
+    }
+
+    @Test
+    @Order(24)
+    void concurrencyLimitAndPermissions() throws Exception {
+        assertThat(admin.call("PUT", "/settings", java.util.Map.of("sipTest.nodeConcurrency", "1")).status()).isEqualTo(200);
+        sim.behavior("1002", SimulatedFreeSwitch.Behavior.HOLD);
+        try {
+            long holding = admin.post("/sip/tests/playback", body("target", target("1002", "reg-1002-a"),
+                    "audio", "/tmp/a.wav", "confirmed", true)).data().path("id").asLong();
+            Resp limited = admin.post("/sip/tests/playback", body("target", target("1000", "reg-1000"),
+                    "audio", "/tmp/a.wav", "confirmed", true));
+            assertThat(limited.status()).isEqualTo(429);
+            admin.post("/sip/tests/" + holding + "/stop", java.util.Map.of("confirmed", true));
+            assertThat(awaitFinished(holding).path("result").asString()).isEqualTo("CANCELLED");
+        } finally {
+            sim.resetBehaviors();
+            admin.call("PUT", "/settings", java.util.Map.of("sipTest.nodeConcurrency", "2"));
+        }
+
+        long readOnly = 0;
+        for (JsonNode r : admin.get("/roles").data()) {
+            if (r.path("code").asString().equals("READ_ONLY")) {
+                readOnly = r.path("id").asLong();
+            }
+        }
+        admin.post("/users", java.util.Map.of("username", "tester-ro", "password", "Tester12345", "roleIds", List.of(readOnly)));
+        Client ro = new Client();
+        ro.login("tester-ro", "Tester12345");
+        ro.post("/auth/password", java.util.Map.of("oldPassword", "Tester12345", "newPassword", "Tester123456"));
+        long before = originates();
+        // 有注册查看权限不代表可以发起测试
+        assertThat(ro.post("/sip/tests/playback", body("target", target("1000", "reg-1000"), "audio", "/tmp/a.wav",
+                "confirmed", true)).status()).isEqualTo(403);
+        assertThat(ro.get("/sip/tests").status()).isEqualTo(200);
+        assertThat(originates()).isEqualTo(before);
+    }
+
+    @Test
+    @Order(30)
     void deleteNodeClosesConnection() throws Exception {
         assertThat(admin.call("DELETE", "/nodes/" + nodeId, null).status()).isEqualTo(200);
         assertThat(admin.get("/nodes").data().size()).isZero();

@@ -46,6 +46,41 @@ export const riskMeta: Record<string, { label: string; type: 'success' | 'warnin
   FORBIDDEN: { label: '禁止', type: 'info' }
 }
 
+type TagType = 'success' | 'warning' | 'danger' | 'info' | 'primary'
+
+export const sipTestPhaseLabel: Record<string, string> = {
+  SUBMITTED: '呼叫中',
+  RINGING_A: '振铃中',
+  ANSWERED_A: '已接听',
+  PLAYING: '播放中',
+  PLAYED: '播放完成',
+  CALLING_B: 'A 已接听，呼叫 B 端',
+  RINGING_B: 'B 端振铃中',
+  ANSWERED_B: 'B 端已接听',
+  BRIDGED: '已桥接'
+}
+
+export const sipTestResultMeta: Record<string, { label: string; type: TagType }> = {
+  COMPLETED: { label: '已完成', type: 'success' },
+  INTERRUPTED: { label: '播放中断', type: 'warning' },
+  CANCELLED: { label: '已取消', type: 'info' },
+  TIMEOUT: { label: '超时', type: 'warning' },
+  FAILED: { label: '失败', type: 'danger' },
+  UNKNOWN: { label: '结果待确认', type: 'info' }
+}
+
+export const sipTestStageLabel: Record<string, string> = {
+  SUBMITTED: '命令已提交',
+  ESTABLISHED: '呼叫已建立',
+  FINISHED: '测试已结束'
+}
+
+/** 前端生成的幂等请求标识，重复提交不会重复呼叫 */
+export function newRequestId() {
+  if (typeof crypto !== 'undefined' && 'randomUUID' in crypto) return crypto.randomUUID()
+  return 'r' + Date.now().toString(36) + Math.random().toString(36).slice(2, 12)
+}
+
 export async function copyText(text: string) {
   try {
     await navigator.clipboard.writeText(text)

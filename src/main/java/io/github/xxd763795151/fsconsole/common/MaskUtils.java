@@ -66,6 +66,19 @@ public final class MaskUtils {
         return result;
     }
 
+    /** URL 中的认证信息（user:pass@）与敏感查询参数（token、sig、key 等）。 */
+    private static final Pattern URL_USERINFO = Pattern.compile("(?i)^([a-z][a-z0-9+.\\-]*://)[^/@?#]*@");
+    private static final Pattern URL_SENSITIVE_PARAM = Pattern.compile(
+            "(?i)([?&](?:[a-z0-9_\\-]*(?:token|sig|signature|key|secret|password|passwd|pwd|auth|credential)[a-z0-9_\\-]*)=)[^&#]*");
+
+    public static String maskUrl(String url) {
+        if (url == null || url.isEmpty()) {
+            return url;
+        }
+        String result = URL_USERINFO.matcher(url).replaceFirst("$1" + MASK + "@");
+        return URL_SENSITIVE_PARAM.matcher(result).replaceAll("$1" + MASK);
+    }
+
     public static String truncate(String text, int max) {
         if (text == null || text.length() <= max) {
             return text;

@@ -90,6 +90,25 @@ public class EslClientFactory {
                 .build();
     }
 
+    /** 终端测试跟踪所需的 Channel 事件。 */
+    static final String[] CHANNEL_EVENTS = {"CHANNEL_PROGRESS", "CHANNEL_PROGRESS_MEDIA", "CHANNEL_ANSWER",
+            "CHANNEL_BRIDGE", "CHANNEL_EXECUTE_COMPLETE", "PLAYBACK_START", "PLAYBACK_STOP", "CHANNEL_HANGUP_COMPLETE"};
+
+    /**
+     * Channel 事件连接：带哨兵过滤建立，只接收之后按 Unique-ID 显式登记的 Channel 事件。
+     * 同一 Channel 的事件按顺序分发。
+     */
+    public InboundClient channelEventClient(NodeEndpoint endpoint, EslMetrics metrics) {
+        return base(endpoint, "chan")
+                .events(CHANNEL_EVENTS)
+                .filter(ChannelEventConnection.FILTER_HEADER, ChannelEventConnection.SENTINEL_UUID)
+                .dispatch(new DispatchOptions(DispatchMode.PER_CHANNEL_ORDERED, 4, 5000, 2500, BackpressureStrategy.DROP))
+                .metrics(metrics)
+                .reconnectPolicy(reconnectPolicy())
+                .retryInitialConnect(true)
+                .build();
+    }
+
     /** 连接测试：不重连。 */
     public InboundClient probeClient(NodeEndpoint endpoint) {
         return base(endpoint, "probe")

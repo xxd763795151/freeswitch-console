@@ -39,8 +39,19 @@
         </el-table-column>
         <el-table-column prop="registration.agent" label="UA" min-width="160" show-overflow-tooltip />
         <el-table-column prop="registration.pingStatus" label="Ping" width="100" />
+        <el-table-column label="操作" width="230" fixed="right">
+          <template #default="{ row }">
+            <el-button v-perm="'sip:test:playback'" link type="primary" size="small" @click="openPlayback(row as RegistrationRow)">播放音频</el-button>
+            <el-button v-perm="'sip:test:bridge'" link type="primary" size="small" @click="openBridge(row as RegistrationRow)">通话测试</el-button>
+            <el-button link size="small" @click="openTests(row as RegistrationRow)">查看测试</el-button>
+          </template>
+        </el-table-column>
       </el-table>
     </el-card>
+
+    <PlaybackTestDialog v-model="playbackVisible" :row="current" @submitted="onSubmitted" />
+    <BridgeTestDialog v-model="bridgeVisible" :row="current" @submitted="onSubmitted" />
+    <SipTestDrawer v-model="testsVisible" :row="current" :focus-id="focusId" />
   </div>
 </template>
 
@@ -49,19 +60,44 @@ import { reactive, ref } from 'vue'
 import { api } from '@/api/http'
 import { useScopeStore } from '@/stores/scope'
 import { fmtDuration } from '@/utils/format'
-import type { NodeError } from '@/api/types'
+import type { NodeError, RegistrationRow, SipTestTask } from '@/api/types'
 import NodeErrors from '@/components/NodeErrors.vue'
-
-interface Reg {
-  profile: string; callId: string; user: string; contact: string; agent: string; status: string; expires: string | null
-  expiresInSeconds: number | null; pingStatus: string; networkIp: string; networkPort: string; sipAuthUser: string; sipAuthRealm: string
-}
+import PlaybackTestDialog from './tests/PlaybackTestDialog.vue'
+import BridgeTestDialog from './tests/BridgeTestDialog.vue'
+import SipTestDrawer from './tests/SipTestDrawer.vue'
 
 const scope = useScopeStore()
 const q = reactive({ user: '', domain: '', profile: '', contact: '' })
-const data = ref<{ rows: Array<{ nodeId: number; nodeName: string; registration: Reg }>; errors: NodeError[]; truncated: boolean } | null>(null)
+const data = ref<{ rows: RegistrationRow[]; errors: NodeError[]; truncated: boolean } | null>(null)
 const loading = ref(false)
 const searched = ref(false)
+const current = ref<RegistrationRow | null>(null)
+const playbackVisible = ref(false)
+const bridgeVisible = ref(false)
+const testsVisible = ref(false)
+const focusId = ref<number | null>(null)
+
+function openPlayback(row: RegistrationRow) {
+  current.value = row
+  playbackVisible.value = true
+}
+
+function openBridge(row: RegistrationRow) {
+  current.value = row
+  bridgeVisible.value = true
+}
+
+function openTests(row: RegistrationRow) {
+  current.value = row
+  focusId.value = null
+  testsVisible.value = true
+}
+
+/** 提交后立即展示任务进度 */
+function onSubmitted(task: SipTestTask) {
+  focusId.value = task.id
+  testsVisible.value = true
+}
 
 async function load(refresh: boolean) {
   loading.value = true
