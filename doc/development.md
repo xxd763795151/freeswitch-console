@@ -1,0 +1,82 @@
+# 开发、部署与验证
+
+## 本地开发与构建
+
+环境基线：JDK 21+、Maven 3.8+、Node.js 20+。构建以 [pom.xml](../pom.xml) 与 [frontend/package.json](../frontend/package.json) 为准。
+
+```powershell
+# 仓库根目录：只启动后端
+mvn spring-boot:run "-Dskip.frontend=true"
+
+# 另一个终端：前端开发服务
+Set-Location frontend
+npm install
+npm run dev
+```
+
+后端默认 8080，前端默认 5173。Vite 代理 `/api` 和 `/ws` 到 `http://localhost:8080`，可用环境变量 `FSCONSOLE_BACKEND` 改变开发代理目标。
+
+```powershell
+# 仓库根目录：构建前后端一体 JAR（默认会调用 npm install 和 npm run build）
+mvn package
+java -jar target/freeswitch-console-1.0.0.jar
+
+# 后端测试；前端检查单独在 frontend 目录运行 npm run build
+mvn test "-Dskip.frontend=true"
+```
+
+`npm run build` 执行 `vue-tsc --noEmit` 和 Vite 构建。`-Dskip.frontend=true` 用于后端开发或检查；正式一体 JAR 需要包含前端构建产物，避免把跳过前端的包当成完整交付。
+
+## 配置来源
+
+| 来源 | 内容与生效边界 |
+| --- | --- |
+| [application.yml](../src/main/resources/application.yml) | 服务端口、Session、H2、数据/日志目录、密钥、初始密码、ESL 底层配置 |
+| [application-mysql.yml](../src/main/resources/application-mysql.yml) | MySQL 数据源与连接池，通过 `mysql` profile 启用 |
+| [Setting.java](../src/main/java/io/github/xxd763795151/fsconsole/system/setting/Setting.java) + `sys_setting` | 在线运维参数、默认值、范围及生效方式：IMMEDIATE / RECONNECT / RESTART |
+| [logback-spring.xml](../src/main/resources/logback-spring.xml) | 应用日志与独立审计回退日志及轮转 |
+
+常用启动参数：`fsconsole.data-dir`（默认 `./data`）、`fsconsole.log-dir`（默认 `./logs`）、`fsconsole.security.secret-key`（Base64 32 字节）、`fsconsole.security.init-admin-password`、`fsconsole.esl.job-timeout`（默认 5 分钟）、`fsconsole.esl.startup-stagger`（默认 300 毫秒）。
+
+ESL 事件队列容量和重连最大间隔需重连生效，指标写入队列容量需重启生效，其他参数按 `Setting.apply` 处理。新节点默认超时不等于已经保存节点的超时会一并改变。
+
+首次启动创建 `admin`：使用显式配置的初始密码，否则随机生成并仅在创建时打印；首次登录强制改密。
+
+MySQL 需先建立数据库并配置 `FSCONSOLE_DB_URL`、`FSCONSOLE_DB_USER`、`FSCONSOLE_DB_PASSWORD`，再使用：
+
+```powershell
+java -jar target/freeswitch-console-1.0.0.jar --spring.profiles.active=mysql
+```
+
+Flyway 负责建表及增量迁移。切换数据源不会搬迁 H2 中的数据；连接串和时区需匹配实际部署。清理任务使用服务器本地时间，跨环境应统一记录时区。
+
+## 外部依赖与备份
+
+- FreeSWITCH 需启用 ESL，配置密码并用 ACL 将端口访问限制到平台主机。平台不负责安装、升级或修改节点持久化配置。
+- 音频/录音路径位于 FreeSWITCH 主机。终端测试 HTTP 音频需 `mod_http_cache`；目标版本、模块和音频格式应在真实节点验证。
+- 默认密钥为空时生成 `data/secret.key`。数据库中的 ESL 凭据依赖同一密钥解密，备份数据库时同时安全备份对应密钥；外部配置密钥也须独立保存。
+- H2 采用单实例文件库；简单一致的备份方式是停服务后备份数据文件和密钥。MySQL 使用数据库一致性备份；恢复后验证节点凭据与迁移版本。
+- 审计写库失败记录在 `logs/audit-fallback.log`，没有自动回灌。按需要归档回退日志；应用日志、回退日志的轮转独立于数据库保留策略。
+
+## 验证入口与实际边界
+
+| 验证 | 现有入口 | 能说明什么 |
+| --- | --- | --- |
+| 命令安全与调度 | `CommandPolicyTest`、`EslCommandGatewayTest` | 风险分类、命令限制、合并缓存与调度行为 |
+| 解析 | `ParsersTest` | 已覆盖格式的解析行为，不能替代真实版本矩阵 |
+| 终端目标与拨号 | `ContactTargetTest`、`DialCommandsTest` | Contact 解析、参数约束和命令构造 |
+| HTTP / WS / 核心流程 | [ConsoleIntegrationTest](../src/test/java/io/github/xxd763795151/fsconsole/ConsoleIntegrationTest.java) | 随机 Web 端口 + 临时 H2 + 模拟 FreeSWITCH 下的权限、节点、通话、bgapi、日志、趋势及终端测试 |
+| 前端 | `npm run build` | TypeScript 检查及生产打包；不等于浏览器交互验收 |
+
+模拟 FreeSWITCH 在 `src/test/java/.../sim/SimulatedFreeSwitch.java`，可用于隔离环境演示和自动化测试。它不能证明真实呼叫质量、FreeSWITCH 最低兼容版本或生产容量。
+
+代码变更按影响范围运行对应检查并记录结果；纯文档变更核对链接、代码依据和格式。上表列出验证入口，不能代替某次变更的实际执行记录。
+
+## 尚待验证的方案
+
+以下是**建议方案**，不是已支持规模或发布承诺：
+
+- 在目标 FreeSWITCH 最老和最新部署版本上建立兼容矩阵，逐项核验节点、Sofia、Channel、bgapi、日志和终端测试，再确定最低兼容版本。
+- 分 10 / 30 / 50 节点，以及单节点 100 / 1,000 / 5,000 Channel 进行压测；记录硬件、数据库、采集周期、用户并发和响应大小。普通配置/缓存接口先以 p95 ≤ 1 秒为目标，同时测接入前后的实际呼叫影响。
+- 先完成 1 小时稳态和 24 小时持续运行，再注入断线、认证错误、慢查询、数据库不可用、日志过载等故障，观察队列、丢弃量、内存、恢复和审计回退。
+- 在目标 MySQL 版本补做迁移、索引、分页、事务、清理和重启回归。采用 MySQL 前后都保持单实例；多实例需另行设计连接归属、Session、幂等和采集去重。

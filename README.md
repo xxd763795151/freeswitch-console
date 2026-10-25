@@ -4,6 +4,8 @@
 
 A lightweight web-based console for managing, operating, and monitoring multiple FreeSWITCH nodes via ESL.
 
+架构、关键设计和数据库说明见 [doc/README.md](doc/README.md)；后续开发需遵守的产品范围、低负载与安全约束见 [AGENTS.md](AGENTS.md)。
+
 ## V1.0 功能
 
 | 模块 | 内容 |
@@ -138,7 +140,10 @@ src/main/java/io/github/xxd763795151/fsconsole/
   collector/   后台采集调度、运行态缓存、监控指标写入
   node/        节点、分组、标签、节点范围授权
   call/ sip/ module/ console/ log/ monitor/ dashboard/   业务模块
+  siptest/     SIP 终端放音与双终端桥接测试、事件跟踪及恢复
   system/      用户、角色、设置、审计
   security/ config/ common/ retention/
 frontend/      Vue 3 + TypeScript + Element Plus
+doc/           架构、设计、数据库、开发与验证说明
+AGENTS.md      面向智能体的产品上下文与开发约束
 ```
