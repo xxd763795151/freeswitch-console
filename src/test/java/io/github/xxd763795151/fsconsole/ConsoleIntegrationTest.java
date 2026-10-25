@@ -373,7 +373,7 @@ class ConsoleIntegrationTest {
         assertThat(regs.data().path("rows").size()).isEqualTo(1);
         assertThat(regs.data().path("rows").get(0).path("registration").path("expiresInSeconds").asInt()).isEqualTo(3540);
         Resp modules = admin.get("/modules/" + nodeId);
-        assertThat(modules.data().path("modules").size()).isEqualTo(3);
+        assertThat(modules.data().path("modules").size()).isEqualTo(5);
     }
 
     @Test
@@ -391,7 +391,8 @@ class ConsoleIntegrationTest {
         JsonNode list = data.path("modules");
         assertThat(list.get(0).path("name").asString()).isEqualTo("mod_commands");
         assertThat(list.get(1).path("name").asString()).isEqualTo("mod_dptools");
-        JsonNode sofia = list.get(2);
+        assertThat(list.get(2).path("name").asString()).isEqualTo("mod_event_socket");
+        JsonNode sofia = list.get(3);
         assertThat(sofia.path("name").asString()).isEqualTo("mod_sofia");
         assertThat(sofia.path("filename").asString()).isEqualTo("/usr/lib/freeswitch/mod/mod_sofia.so");
         assertThat(sofia.path("interfaceCount").asInt()).isEqualTo(2);

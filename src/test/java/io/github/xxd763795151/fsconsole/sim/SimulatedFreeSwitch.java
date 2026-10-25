@@ -44,6 +44,17 @@ public final class SimulatedFreeSwitch implements AutoCloseable {
     private final Map<String, SimLeg> legs = new ConcurrentHashMap<>();
     /** 终端行为（按 Contact 用户部分），默认接听。 */
     private final Map<String, Behavior> behaviors = new ConcurrentHashMap<>();
+    /** 每条连接上通过 filter 登记的其他头过滤（头名 -> 值）。 */
+    private final Map<FakePeer, Map<String, java.util.Set<String>>> headerFilters = new ConcurrentHashMap<>();
+    /** 每条连接订阅的事件名。 */
+    private final Map<FakePeer, java.util.Set<String>> subscriptions = new ConcurrentHashMap<>();
+    /** 每条日志连接的日志级别。 */
+    private final Map<FakePeer, Integer> logLevels = new ConcurrentHashMap<>();
+    private final java.util.Set<String> stoppedProfiles = ConcurrentHashMap.newKeySet();
+    private final java.util.Set<String> killedGateways = ConcurrentHashMap.newKeySet();
+    private final java.util.Set<String> unloadedModules = ConcurrentHashMap.newKeySet();
+    private final java.util.Set<String> siptraceProfiles = ConcurrentHashMap.newKeySet();
+    private final AtomicInteger traceSeq = new AtomicInteger();
 
     /** 测试呼叫中终端的行为。 */
     public enum Behavior {
@@ -83,6 +94,7 @@ public final class SimulatedFreeSwitch implements AutoCloseable {
         }
         timer.scheduleAtFixedRate(this::heartbeat, 1, 20, TimeUnit.SECONDS);
         timer.scheduleAtFixedRate(this::emitLogs, 1, 1, TimeUnit.SECONDS);
+        timer.scheduleAtFixedRate(this::emitSipTrace, 500, 500, TimeUnit.MILLISECONDS);
     }
 
     public static SimulatedFreeSwitch start(String password) {
@@ -151,17 +163,12 @@ public final class SimulatedFreeSwitch implements AutoCloseable {
             case "api" -> {
                 apiCount.incrementAndGet();
                 String output = api(cmd.argument());
-                long delay = apiDelayMs;
-                if (delay > 0) {
-                    timer.schedule(() -> peer.apiResponse(output), delay, TimeUnit.MILLISECONDS);
-                } else {
-                    peer.apiResponse(output);
-                }
+                replyInOrder(peer, () -> peer.apiResponse(output), apiDelayMs);
                 return true;
             }
             case "bgapi" -> {
                 String jobUuid = cmd.header("Job-UUID");
-                peer.reply("+OK Job-UUID: " + jobUuid, Map.of("Job-UUID", jobUuid));
+                replyInOrder(peer, () -> peer.reply("+OK Job-UUID: " + jobUuid, Map.of("Job-UUID", jobUuid)), 0);
                 if (cmd.argument().startsWith("originate ")) {
                     originate(peer, jobUuid, cmd.argument());
                     return true;
@@ -176,12 +183,23 @@ public final class SimulatedFreeSwitch implements AutoCloseable {
                     heartbeatPeers.add(peer);
                     peer.closeFuture().thenRun(() -> heartbeatPeers.remove(peer));
                 }
+                java.util.Set<String> subs = subscriptions.computeIfAbsent(peer, p -> {
+                    p.closeFuture().thenRun(() -> subscriptions.remove(p));
+                    return ConcurrentHashMap.newKeySet();
+                });
+                for (String token : cmd.argument().trim().split("\\s+")) {
+                    subs.add(token);
+                }
                 return false;
             }
             case "log" -> {
                 logPeers.add(peer);
-                peer.closeFuture().thenRun(() -> logPeers.remove(peer));
-                peer.reply("+OK log level " + cmd.argument() + " [" + 7 + "]");
+                logLevels.put(peer, logLevel(cmd.argument()));
+                peer.closeFuture().thenRun(() -> {
+                    logPeers.remove(peer);
+                    logLevels.remove(peer);
+                });
+                peer.reply("+OK log level " + cmd.argument() + " [" + logLevels.get(peer) + "]");
                 return true;
             }
             case "nolog" -> {
@@ -194,10 +212,21 @@ public final class SimulatedFreeSwitch implements AutoCloseable {
                     p.closeFuture().thenRun(() -> uuidFilters.remove(p));
                     return ConcurrentHashMap.newKeySet();
                 });
+                Map<String, java.util.Set<String>> other = headerFilters.computeIfAbsent(peer, p -> {
+                    p.closeFuture().thenRun(() -> headerFilters.remove(p));
+                    return new ConcurrentHashMap<>();
+                });
                 if (a.length >= 3 && "delete".equals(a[0]) && "Unique-ID".equals(a[1])) {
                     set.remove(a[2]);
+                } else if (a.length >= 3 && "delete".equals(a[0])) {
+                    java.util.Set<String> values = other.get(a[1]);
+                    if (values != null) {
+                        values.remove(a[2]);
+                    }
                 } else if (a.length >= 2 && "Unique-ID".equals(a[0])) {
                     set.add(a[1]);
+                } else if (a.length >= 2) {
+                    other.computeIfAbsent(a[0], k -> ConcurrentHashMap.newKeySet()).add(a[1]);
                 }
                 return false;
             }
@@ -205,6 +234,24 @@ public final class SimulatedFreeSwitch implements AutoCloseable {
                 return false;
             }
         }
+    }
+
+    /** 每条连接上尚未发出的延迟回复的最晚发出时间（System.nanoTime）。 */
+    private final Map<FakePeer, Long> replyQueuedUntil = new ConcurrentHashMap<>();
+
+    /**
+     * 与真实 FreeSWITCH 一致按命令顺序回复：模拟慢命令时，后续命令的回复不会越过之前尚未发出的回复
+     * （否则客户端按 FIFO 对应回复时会错配）。
+     */
+    private synchronized void replyInOrder(FakePeer peer, Runnable reply, long delayMs) {
+        long now = System.nanoTime();
+        long due = Math.max(now + TimeUnit.MILLISECONDS.toNanos(delayMs), replyQueuedUntil.getOrDefault(peer, 0L));
+        if (due <= now) {
+            reply.run();
+            return;
+        }
+        replyQueuedUntil.put(peer, due);
+        timer.schedule(reply, due - now, TimeUnit.NANOSECONDS);
     }
 
     private String api(String line) {
@@ -236,7 +283,24 @@ public final class SimulatedFreeSwitch implements AutoCloseable {
                 yield channels.containsKey(uuid) ? "+OK" : "-ERR No such channel!";
             }
             case "reloadxml" -> "+OK [Success]";
-            case "fsctl" -> t.length > 1 && "last_sps".equals(t[1]) ? "+OK last sps: 1" : "+OK";
+            case "load" -> {
+                String mod = t.length > 1 ? t[t.length - 1] : "";
+                yield unloadedModules.remove(mod) || !MODULES.containsKey(mod) && !mod.isEmpty()
+                        ? "+OK Reloading XML\n+OK\n" : "-ERR [Module already loaded]\n";
+            }
+            case "unload", "reload" -> {
+                String mod = t.length > 1 ? t[t.length - 1] : "";
+                if (!MODULES.containsKey(mod) || unloadedModules.contains(mod)) {
+                    yield "-ERR [Module " + mod + " not loaded]\n";
+                }
+                if ("unload".equals(cmd)) {
+                    unloadedModules.add(mod);
+                }
+                yield "+OK\n";
+            }
+            case "fsctl" -> t.length > 1 && "last_sps".equals(t[1]) ? "+OK last sps: 1"
+                    : t.length == 2 && "loglevel".equals(t[1]) ? "+OK log level: " + LEVEL_NAMES[Math.max(0, Math.min(7, coreLogLevel))]
+                    + " [" + coreLogLevel + "]" : "+OK";
             case "module_exists" -> t.length > 1 && t[1].equals("mod_sofia") ? "true" : "false";
             default -> "-ERR " + cmd + " Command not found!";
         };
@@ -266,11 +330,18 @@ public final class SimulatedFreeSwitch implements AutoCloseable {
             return "\n" + n + " total.\n";
         }
         if (line.contains("modules as json")) {
-            return "{\"row_count\":4,\"rows\":["
-                    + "{\"type\":\"api\",\"name\":\"status\",\"ikey\":\"mod_commands\",\"filename\":\"/usr/lib/freeswitch/mod/mod_commands.so\"},"
-                    + "{\"type\":\"api\",\"name\":\"sofia\",\"ikey\":\"mod_sofia\",\"filename\":\"/usr/lib/freeswitch/mod/mod_sofia.so\"},"
-                    + "{\"type\":\"endpoint\",\"name\":\"sofia\",\"ikey\":\"mod_sofia\",\"filename\":\"/usr/lib/freeswitch/mod/mod_sofia.so\"},"
-                    + "{\"type\":\"application\",\"name\":\"bridge\",\"ikey\":\"mod_dptools\",\"filename\":\"/usr/lib/freeswitch/mod/mod_dptools.so\"}]}";
+            List<String> rows = new ArrayList<>();
+            MODULES.forEach((mod, interfaces) -> {
+                if (unloadedModules.contains(mod)) {
+                    return;
+                }
+                for (String iface : interfaces) {
+                    String[] ti = iface.split(":", 2);
+                    rows.add("{\"type\":\"" + ti[0] + "\",\"name\":\"" + ti[1] + "\",\"ikey\":\"" + mod
+                            + "\",\"filename\":\"/usr/lib/freeswitch/mod/" + mod + ".so\"}");
+                }
+            });
+            return "{\"row_count\":" + rows.size() + ",\"rows\":[" + String.join(",", rows) + "]}";
         }
         if (line.contains("channels as json") || line.contains("detailed_channels as json")) {
             if (channels.isEmpty()) {
@@ -295,6 +366,37 @@ public final class SimulatedFreeSwitch implements AutoCloseable {
             return sb.append('\n').append(channels.size()).append(" total.\n").toString();
         }
         return "+OK";
+    }
+
+    private static final String[] LEVEL_NAMES = {"CONSOLE", "ALERT", "CRIT", "ERR", "WARNING", "NOTICE", "INFO", "DEBUG"};
+
+    /** 模拟加载的模块及其接口（type:name）。 */
+    private static final Map<String, List<String>> MODULES = new java.util.TreeMap<>(Map.of(
+            "mod_commands", List.of("api:status", "api:version", "api:show", "api:uuid_dump", "api:uuid_exists",
+                    "api:uuid_kill", "api:uuid_transfer", "api:uuid_hold", "api:uuid_record", "api:uuid_setvar",
+                    "api:reloadxml", "api:fsctl", "api:load", "api:unload", "api:reload", "api:originate",
+                    "api:sched_hangup", "api:file_exists", "api:module_exists", "api:uptime", "api:hostname"),
+            "mod_sofia", List.of("api:sofia", "endpoint:sofia"),
+            "mod_dptools", List.of("application:bridge", "application:playback"),
+            "mod_event_socket", List.of("api:event_sink"),
+            "mod_xml_curl", List.of("api:xml_curl")));
+
+    private static int logLevel(String argument) {
+        String a = argument == null ? "" : argument.trim().toLowerCase();
+        return switch (a) {
+            case "debug" -> 7;
+            case "info" -> 6;
+            case "notice" -> 5;
+            case "warning" -> 4;
+            case "err", "error" -> 3;
+            default -> {
+                try {
+                    yield Integer.parseInt(a);
+                } catch (NumberFormatException e) {
+                    yield 7;
+                }
+            }
+        };
     }
 
     private String dump(String[] t) {
@@ -325,31 +427,107 @@ public final class SimulatedFreeSwitch implements AutoCloseable {
         return json(d);
     }
 
+    private boolean gatewayAlive(String name) {
+        return ("gw1".equals(name) || "gw2".equals(name)) && !killedGateways.contains(name)
+                && !stoppedProfiles.contains("external") && !unloadedModules.contains("mod_sofia");
+    }
+
+    private boolean profileAlive(String name) {
+        return ("internal".equals(name) || "external".equals(name)) && !stoppedProfiles.contains(name)
+                && !unloadedModules.contains("mod_sofia");
+    }
+
+    /** sofia profile &lt;name&gt; &lt;action&gt; ... 运行态操作。 */
+    private String sofiaProfile(String[] t) {
+        String profile = t.length >= 3 ? t[2] : "";
+        String action = t.length >= 4 ? t[3] : "";
+        String target = t.length >= 5 ? t[4] : "";
+        if (!"internal".equals(profile) && !"external".equals(profile)) {
+            return "Invalid Profile [" + profile + "]";
+        }
+        if ("start".equals(action)) {
+            return stoppedProfiles.remove(profile) ? profile + " started successfully\n" : "Failure starting " + profile + "\n";
+        }
+        if (!profileAlive(profile)) {
+            return "Invalid Profile [" + profile + "]";
+        }
+        return switch (action) {
+            case "stop" -> {
+                stoppedProfiles.add(profile);
+                yield "stopping: " + profile + "\n";
+            }
+            case "restart" -> "Reload XML [Success]\nrestarting: " + profile + "\n";
+            case "rescan" -> {
+                if ("external".equals(profile)) {
+                    killedGateways.clear();
+                }
+                yield "+OK scan complete\n";
+            }
+            case "register", "unregister" -> gatewayAlive(target) ? "+OK\n" : "Invalid gateway!\n";
+            case "killgw" -> {
+                if (!gatewayAlive(target)) {
+                    yield "-ERR no such gateway.\n";
+                }
+                killedGateways.add(target);
+                yield "+OK gateway marked for deletion.\n";
+            }
+            case "flush_inbound_reg" -> "+OK flushing all registrations matching specified call_id\n";
+            case "siptrace" -> {
+                if ("on".equals(target)) {
+                    siptraceProfiles.add(profile);
+                    yield "Enabled sip debugging on " + profile + "\n";
+                }
+                siptraceProfiles.remove(profile);
+                yield "Disabled sip debugging on " + profile + "\n";
+            }
+            default -> "-ERR Usage: sofia profile ...";
+        };
+    }
+
     private String sofia(String[] t) {
+        if (t.length >= 2 && "profile".equals(t[1])) {
+            return sofiaProfile(t);
+        }
+        if (t.length >= 4 && "global".equals(t[1]) && "siptrace".equals(t[2])) {
+            if ("on".equals(t[3])) {
+                siptraceProfiles.addAll(List.of("internal", "external"));
+            } else {
+                siptraceProfiles.clear();
+            }
+            return "+OK Global siptrace " + t[3] + "\n";
+        }
+        if (unloadedModules.contains("mod_sofia")) {
+            return "-ERR sofia Command not found!";
+        }
         if (t.length >= 2 && "xmlstatus".equals(t[1])) {
             if (t.length == 2) {
-                return """
-                        <?xml version="1.0" encoding="ISO-8859-1"?>
-                        <profiles>
-                        <profile><name>internal</name><type>profile</type><data>sip:mod_sofia@192.168.1.5:5060</data><state>RUNNING (0)</state></profile>
-                        <profile><name>external</name><type>profile</type><data>sip:mod_sofia@192.168.1.5:5080</data><state>RUNNING (0)</state></profile>
-                        <gateway><name>external::gw1</name><type>gateway</type><data>sip:gw1@10.0.0.1</data><state>REGED</state></gateway>
-                        <gateway><name>external::gw2</name><type>gateway</type><data>sip:gw2@10.0.0.2</data><state>NOREG</state></gateway>
-                        <alias><name>192.168.1.5</name><type>alias</type><data>internal</data><state>ALIASED</state></alias>
-                        </profiles>
-                        """;
+                StringBuilder sb = new StringBuilder("<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?>\n<profiles>\n");
+                if (profileAlive("internal")) {
+                    sb.append("<profile><name>internal</name><type>profile</type><data>sip:mod_sofia@192.168.1.5:5060</data><state>RUNNING (0)</state></profile>\n");
+                }
+                if (profileAlive("external")) {
+                    sb.append("<profile><name>external</name><type>profile</type><data>sip:mod_sofia@192.168.1.5:5080</data><state>RUNNING (0)</state></profile>\n");
+                }
+                if (gatewayAlive("gw1")) {
+                    sb.append("<gateway><name>external::gw1</name><type>gateway</type><data>sip:gw1@10.0.0.1</data><state>REGED</state></gateway>\n");
+                }
+                if (gatewayAlive("gw2")) {
+                    sb.append("<gateway><name>external::gw2</name><type>gateway</type><data>sip:gw2@10.0.0.2</data><state>NOREG</state></gateway>\n");
+                }
+                sb.append("<alias><name>192.168.1.5</name><type>alias</type><data>internal</data><state>ALIASED</state></alias>\n");
+                return sb.append("</profiles>\n").toString();
             }
             if ("gateway".equals(t[2])) {
-                String gw1 = gateway("gw1", "REGED", "UP", "10.0.0.1");
-                String gw2 = gateway("gw2", "NOREG", "UP", "10.0.0.2");
+                String gw1 = gatewayAlive("gw1") ? gateway("gw1", "REGED", "UP", "10.0.0.1") : "";
+                String gw2 = gatewayAlive("gw2") ? gateway("gw2", "NOREG", "UP", "10.0.0.2") : "";
                 if (t.length >= 4) {
-                    return "gw1".equals(t[3]) ? gw1 : "gw2".equals(t[3]) ? gw2 : "Invalid Gateway!";
+                    return "gw1".equals(t[3]) && !gw1.isEmpty() ? gw1 : "gw2".equals(t[3]) && !gw2.isEmpty() ? gw2 : "Invalid Gateway!";
                 }
                 return "<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?>\n<gateways>\n" + gw1 + gw2 + "</gateways>\n";
             }
             if ("profile".equals(t[2]) && t.length >= 4) {
                 String profile = t[3];
-                if (!"internal".equals(profile) && !"external".equals(profile)) {
+                if (!profileAlive(profile)) {
                     return "Invalid Profile!";
                 }
                 if (t.length >= 5 && "reg".equals(t[4])) {
@@ -576,6 +754,191 @@ public final class SimulatedFreeSwitch implements AutoCloseable {
                 peer.event(h, null);
             }
         });
+    }
+
+    /** 按连接订阅的事件与过滤条件（Unique-ID 或其他头，任一匹配即发送）投递事件。 */
+    private void deliver(Map<String, String> h) {
+        String name = h.get("Event-Name");
+        subscriptions.forEach((peer, subs) -> {
+            if (!peer.isOpen() || !(subs.contains(name) || subs.contains("ALL"))) {
+                return;
+            }
+            java.util.Set<String> uuids = uuidFilters.get(peer);
+            Map<String, java.util.Set<String>> other = headerFilters.get(peer);
+            boolean hasFilters = uuids != null && !uuids.isEmpty() || other != null && !other.isEmpty();
+            boolean match = !hasFilters || uuids != null && uuids.contains(h.get("Unique-ID"));
+            if (!match && other != null) {
+                for (Map.Entry<String, java.util.Set<String>> e : other.entrySet()) {
+                    String v = h.get(e.getKey());
+                    if (v != null && e.getValue().contains(v)) {
+                        match = true;
+                        break;
+                    }
+                }
+            }
+            if (match) {
+                peer.event(h, null);
+            }
+        });
+    }
+
+    /**
+     * 模拟一次普通呼叫：A 腿（入向）呼入后桥接到 B 腿（出向，Channel-Call-UUID 继承 A 腿），持续 durationMs 后挂断。
+     * 发送 CHANNEL_CREATE → … → CHANNEL_DESTROY 事件，供通话追踪测试。
+     *
+     * @return A 腿 UUID
+     */
+    public String startCall(String caller, String destination, long durationMs) {
+        String a = UUID.randomUUID().toString();
+        String b = UUID.randomUUID().toString();
+        Map<String, String> base = new LinkedHashMap<>();
+        base.put("Caller-Caller-ID-Number", caller);
+        base.put("Caller-Destination-Number", destination);
+        base.put("Channel-Call-UUID", a);
+        base.put("variable_sip_call_id", "trace-" + a.substring(0, 8));
+        base.put("variable_sip_auth_password", "secret123");
+        java.util.function.BiFunction<String, String, Map<String, String>> ev = (name, uuid) -> {
+            Map<String, String> h = new LinkedHashMap<>();
+            h.put("Event-Name", name);
+            h.put("Unique-ID", uuid);
+            h.putAll(base);
+            h.put("Call-Direction", uuid.equals(a) ? "inbound" : "outbound");
+            h.put("Channel-Name", uuid.equals(a) ? "sofia/internal/" + caller + "@192.168.1.20" : "sofia/gateway/gw1/" + destination);
+            return h;
+        };
+        String aCallId = addChannel(caller, destination);
+        Map<String, String> ac = channels.remove(aCallId);
+        ac.put("uuid", a);
+        ac.put("call_uuid", a);
+        channels.put(a, ac);
+        timer.schedule(() -> deliver(ev.apply("CHANNEL_CREATE", a)), STEP_MS, TimeUnit.MILLISECONDS);
+        timer.schedule(() -> deliver(ev.apply("CHANNEL_CREATE", b)), 2 * STEP_MS, TimeUnit.MILLISECONDS);
+        timer.schedule(() -> deliver(ev.apply("CHANNEL_PROGRESS", b)), 3 * STEP_MS, TimeUnit.MILLISECONDS);
+        timer.schedule(() -> deliver(ev.apply("CHANNEL_ANSWER", b)), 4 * STEP_MS, TimeUnit.MILLISECONDS);
+        timer.schedule(() -> deliver(ev.apply("CHANNEL_ANSWER", a)), 5 * STEP_MS, TimeUnit.MILLISECONDS);
+        timer.schedule(() -> {
+            Map<String, String> h = ev.apply("CHANNEL_BRIDGE", a);
+            h.put("Other-Leg-Unique-ID", b);
+            deliver(h);
+        }, 6 * STEP_MS, TimeUnit.MILLISECONDS);
+        long end = Math.max(durationMs, 7 * STEP_MS);
+        timer.schedule(() -> {
+            channels.remove(a);
+            for (String uuid : List.of(a, b)) {
+                Map<String, String> h = ev.apply("CHANNEL_HANGUP", uuid);
+                h.put("Hangup-Cause", "NORMAL_CLEARING");
+                deliver(h);
+                Map<String, String> c = ev.apply("CHANNEL_HANGUP_COMPLETE", uuid);
+                c.put("Hangup-Cause", "NORMAL_CLEARING");
+                c.put("variable_rtp_audio_in_media_packet_count", "1500");
+                c.put("variable_rtp_audio_in_packet_loss_count", "3");
+                c.put("variable_rtp_audio_in_jitter_max_variance", "12.5");
+                deliver(c);
+                deliver(ev.apply("CHANNEL_DESTROY", uuid));
+            }
+        }, end, TimeUnit.MILLISECONDS);
+        return a;
+    }
+
+    /** 向基础事件连接发送 sofia::gateway_state 事件。 */
+    public void gatewayState(String gateway, String state, String pingStatus, String status, String phrase) {
+        Map<String, String> h = new LinkedHashMap<>();
+        h.put("Event-Name", "CUSTOM");
+        h.put("Event-Subclass", "sofia::gateway_state");
+        h.put("Gateway", gateway);
+        h.put("State", state);
+        h.put("Ping-Status", pingStatus);
+        if (status != null) {
+            h.put("Status", status);
+            h.put("Phrase", phrase);
+        }
+        heartbeatPeers.forEach(p -> {
+            if (p.isOpen()) {
+                p.event(h, null);
+            }
+        });
+    }
+
+    /** 当前开启了 siptrace 的 Profile。 */
+    public java.util.Set<String> siptraceProfiles() {
+        return java.util.Set.copyOf(siptraceProfiles);
+    }
+
+    /** 模拟外部（非平台）开启或关闭 siptrace。 */
+    public void siptrace(String profile, boolean on) {
+        if (on) {
+            siptraceProfiles.add(profile);
+        } else {
+            siptraceProfiles.remove(profile);
+        }
+    }
+
+    /** 日志连接的日志级别（按连接顺序）。 */
+    public List<Integer> logLevels() {
+        return new ArrayList<>(logLevels.values());
+    }
+
+    /** 核心日志级别（fsctl loglevel），低于 DEBUG(7) 时不产生 siptrace 输出。 */
+    private volatile int coreLogLevel = 7;
+
+    public void coreLogLevel(int level) {
+        this.coreLogLevel = level;
+    }
+
+    /**
+     * siptrace 开启时，每 0.5 秒为每个开启的 Profile 向 DEBUG 级别的日志连接发送一对 SIP 请求 / 响应。
+     * 与 sofia-sip tport_log_msg 一致：头行、分隔行各一个日志事件，消息每行的内容与换行分开发送（CLEAN 日志通道）。
+     */
+    private void emitSipTrace() {
+        if (siptraceProfiles.isEmpty() || coreLogLevel < 7) {
+            return;
+        }
+        for (String profile : List.copyOf(siptraceProfiles)) {
+            int n = traceSeq.incrementAndGet();
+            String time = java.time.LocalTime.now().toString();
+            boolean internal = "internal".equals(profile);
+            String remote = internal ? "192.168.1.20" : "10.0.0.1";
+            String callId = "sim-trace-" + n + "@" + remote;
+            List<String> request = internal
+                    ? List.of("REGISTER sip:192.168.1.5 SIP/2.0",
+                    "Via: SIP/2.0/UDP " + remote + ":5060;branch=z9hG4bK-" + n,
+                    "From: <sip:1000@192.168.1.5>;tag=t" + n, "To: <sip:1000@192.168.1.5>", "Call-ID: " + callId,
+                    "CSeq: " + n + " REGISTER", "Contact: <sip:1000@" + remote + ":5060>",
+                    "Authorization: Digest username=\"1000\", realm=\"192.168.1.5\", response=\"0123456789abcdef\"",
+                    "Content-Length: 0", "")
+                    : List.of("OPTIONS sip:gw1@192.168.1.5:5080 SIP/2.0",
+                    "v: SIP/2.0/UDP " + remote + ":5060;branch=z9hG4bK-" + n,
+                    "f: <sip:gw1@" + remote + ">;tag=t" + n, "t: <sip:gw1@192.168.1.5>", "i: " + callId,
+                    "CSeq: " + n + " OPTIONS", "Content-Length: 0", "");
+            List<String> response = List.of("SIP/2.0 200 OK", request.get(1), request.get(2), request.get(3) + ";tag=s" + n,
+                    request.get(4), request.get(5), "Content-Length: 0", "");
+            List<String> events = new ArrayList<>();
+            addTrace(events, "recv", remote, time, request);
+            addTrace(events, "send", remote, time, response);
+            for (FakePeer p : logPeers) {
+                if (!p.isOpen() || logLevels.getOrDefault(p, 7) < 7) {
+                    continue;
+                }
+                for (String text : events) {
+                    int len = text.getBytes(StandardCharsets.UTF_8).length;
+                    p.send("Content-Type: log/data\nContent-Length: " + len + "\nLog-Level: 7\nText-Channel: 1\n"
+                            + "Log-File: sofia.c\nLog-Func: logger\nLog-Line: 0\nUser-Data: \n\n" + text);
+                }
+            }
+        }
+    }
+
+    private static void addTrace(List<String> events, String dir, String remote, String time, List<String> lines) {
+        String sep = "   ------------------------------------------------------------------------\n";
+        int bytes = String.join("\r\n", lines).length();
+        events.add(dir + " " + bytes + " bytes " + ("recv".equals(dir) ? "from" : "to") + " udp/[" + remote + "]:5060 at "
+                + time + ":\n");
+        events.add(sep);
+        for (String l : lines) {
+            events.add("   " + l);
+            events.add("\n");
+        }
+        events.add(sep);
     }
 
     private void jobResult(FakePeer peer, String jobUuid, String command, String body) {

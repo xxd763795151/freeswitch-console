@@ -95,7 +95,7 @@ public class LogHub {
     }
 
     /** FreeSWITCH 核心日志级别（低于该级别的日志不会产生）。只读查询，缓存 60 秒；查询失败返回 null。 */
-    private CoreLevel coreLevel(long nodeId) {
+    public CoreLevel coreLevel(long nodeId) {
         try {
             CommandResult r = gateway.executeSync(CommandRequest.api(nodeId, "fsctl loglevel")
                     .cache(Duration.ofSeconds(60)).timeout(Duration.ofSeconds(3)).build());
@@ -106,7 +106,7 @@ public class LogHub {
         }
     }
 
-    private record CoreLevel(String name, int level) {
+    public record CoreLevel(String name, int level) {
     }
 
     public void unsubscribe(String clientId, long nodeId) {

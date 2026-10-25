@@ -1,0 +1,33 @@
+-- SIP Trace 会话：记录平台开启 / 关闭 siptrace 的归属，用于平台重启或连接中断后补发关闭 (MySQL)
+
+CREATE TABLE fs_sip_trace_session (
+    id             BIGINT        NOT NULL AUTO_INCREMENT,
+    request_id     VARCHAR(64)   NOT NULL,
+    node_id        BIGINT        NOT NULL,
+    node_name      VARCHAR(64),
+    profile        VARCHAR(128)  NOT NULL,
+    mode           VARCHAR(16)   NOT NULL,
+    status         VARCHAR(16)   NOT NULL,
+    turned_on      BOOLEAN       NOT NULL DEFAULT FALSE,
+    off_status     VARCHAR(16),
+    off_attempts   INT           NOT NULL DEFAULT 0,
+    off_error      VARCHAR(500),
+    off_at         DATETIME,
+    user_id        BIGINT,
+    username       VARCHAR(64),
+    started_at     DATETIME      NOT NULL,
+    lease_until    DATETIME      NOT NULL,
+    max_until      DATETIME      NOT NULL,
+    ended_at       DATETIME,
+    end_reason     VARCHAR(500),
+    stopped_by     VARCHAR(64),
+    captured_count INT           NOT NULL DEFAULT 0,
+    dropped_count  INT           NOT NULL DEFAULT 0,
+    updated_at     DATETIME      NOT NULL,
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_fs_sip_trace_session_request (request_id),
+    KEY idx_fs_sip_trace_session_node (node_id, profile, status),
+    KEY idx_fs_sip_trace_session_off (off_status),
+    KEY idx_fs_sip_trace_session_started (started_at),
+    KEY idx_fs_sip_trace_session_ended (ended_at)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4;

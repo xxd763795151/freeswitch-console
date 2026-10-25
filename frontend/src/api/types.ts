@@ -296,3 +296,327 @@ export interface Series {
   color?: string
   area?: boolean
 }
+
+export type CapabilityStatus = 'SUPPORTED' | 'UNSUPPORTED' | 'UNKNOWN'
+
+export interface CapabilityItem {
+  key: string
+  label: string
+  status: CapabilityStatus
+  requires: string[]
+  detail: string | null
+}
+
+export interface CapabilityView {
+  nodeId: number
+  nodeName: string
+  online: boolean
+  version: string | null
+  probedAt: string | null
+  probeError: string | null
+  apiCount: number
+  modules: string[] | null
+  items: CapabilityItem[]
+}
+
+export interface OpsTask {
+  id: number
+  opType: string
+  opLabel: string
+  title: string
+  command: string | null
+  riskLevel: string
+  status: string
+  statusNote: string | null
+  cancelRequested: boolean
+  stopOnFailure: boolean
+  totalCount: number
+  successCount: number
+  failedCount: number
+  cancelledCount: number
+  maxConcurrency: number
+  timeoutSec: number
+  userId: number | null
+  username: string | null
+  createdAt: string
+  startedAt: string | null
+  finishedAt: string | null
+}
+
+export interface OpsTaskItem {
+  id: number
+  nodeId: number
+  nodeName: string
+  seq: number
+  status: string
+  resultType: string | null
+  resultSummary: string | null
+  truncated: boolean
+  errorMsg: string | null
+  commandCount: number
+  startedAt: string | null
+  finishedAt: string | null
+  durationMs: number | null
+}
+
+export interface OpsTaskDetail {
+  task: OpsTask
+  items: OpsTaskItem[]
+  hiddenItems: number
+}
+
+export interface HealthCheckItem {
+  key: string
+  name: string
+  result: 'PASS' | 'WARN' | 'FAIL' | 'SKIP' | 'UNKNOWN'
+  durationMs: number
+  detail: string | null
+  reason: string | null
+  suggestion: string | null
+}
+
+export interface HealthReport {
+  nodeId: number
+  nodeName: string
+  checkedAt: string
+  durationMs: number
+  commandCount: number
+  truncated: boolean
+  overall: HealthCheckItem['result']
+  summary: string
+  items: HealthCheckItem[]
+}
+
+export interface TraceSession {
+  id: number
+  nodeId: number
+  nodeName: string
+  username: string | null
+  uuid: string | null
+  callerNumber: string | null
+  destinationNumber: string | null
+  startedAt: string
+  until: string
+  endedAt: string | null
+  endReason: string | null
+  active: boolean
+  eventCount: number
+  evicted: number
+  dropped: number
+  incomplete: boolean
+  connected: boolean
+  followed: string[]
+  notes: string[]
+}
+
+export interface TraceEvent {
+  seq: number
+  receivedAt: string
+  eventTime: string | null
+  eventName: string
+  uniqueId: string | null
+  callUuid: string | null
+  direction: string | null
+  channelName: string | null
+  callerNumber: string | null
+  destinationNumber: string | null
+  answerState: string | null
+  hangupCause: string | null
+  otherLegUuid: string | null
+  headers: Record<string, string>
+  headersTruncated: boolean
+}
+
+export interface SipTraceSession {
+  id: number
+  nodeId: number
+  nodeName: string
+  profile: string
+  mode: 'MANAGED' | 'CAPTURE_ONLY'
+  status: 'ACTIVE' | 'ENDED' | 'FAILED'
+  active: boolean
+  live: boolean
+  turnedOn: boolean
+  offStatus: 'NOT_OWNER' | 'PENDING' | 'DONE' | 'FAILED' | 'ABANDONED' | null
+  offAttempts: number
+  offError: string | null
+  offAt: string | null
+  userId: number | null
+  username: string | null
+  startedAt: string
+  leaseUntil: string
+  maxUntil: string
+  endedAt: string | null
+  endReason: string | null
+  stoppedBy: string | null
+  capturedCount: number
+  droppedCount: number
+  incomplete: boolean
+  captureConnected: boolean
+  notes: string[]
+}
+
+export interface SipMessage {
+  seq: number
+  receivedAt: string
+  send: boolean
+  transport: string
+  remoteAddress: string
+  remotePort: number
+  bytes: number
+  logTime: string
+  request: boolean
+  method: string | null
+  statusCode: number | null
+  reason: string | null
+  requestUri: string | null
+  callId: string | null
+  cseq: string | null
+  from: string | null
+  to: string | null
+  via: string | null
+  contact: string | null
+  userAgent: string | null
+  profile: string | null
+  profileSource: 'ENDPOINT' | 'CALL_ID' | 'ONLY_TRACED' | null
+  text: string
+  incomplete: boolean
+  truncated: boolean
+}
+
+export interface SipMessagePage {
+  session: SipTraceSession
+  messages: SipMessage[]
+  nextSeq: number
+  evictedBefore: boolean
+}
+
+export interface SipCallSummary {
+  callId: string
+  method: string | null
+  messages: number
+  firstAt: string
+  lastAt: string
+  lastStatus: number | null
+  from: string | null
+  to: string | null
+  incomplete: boolean
+}
+
+export interface SipTraceProfileStatus {
+  name: string
+  running: boolean
+  managedSessions: number
+  captureSessions: number
+  platformOn: boolean
+  offPending: boolean
+}
+
+export interface SipTraceNodeStatus {
+  nodeId: number
+  nodeName: string
+  online: boolean
+  coreLogLevel: string | null
+  coreLogLevelNum: number | null
+  coreLevelOk: boolean | null
+  captureOpen: boolean
+  captureConnected: boolean
+  bufferedMessages: number
+  activeNodes: number
+  maxNodes: number
+  activeOnNode: number
+  maxSessionsPerNode: number
+  profiles: SipTraceProfileStatus[]
+  notes: string[]
+}
+
+export type AlarmSeverity = 'INFO' | 'WARNING' | 'CRITICAL'
+
+export interface AlarmRecord {
+  id: number
+  ruleId: number
+  ruleName: string
+  alarmType: string
+  typeLabel: string
+  severity: AlarmSeverity
+  nodeId: number
+  nodeName: string
+  objectKey: string
+  status: 'FIRING' | 'RESOLVED'
+  message: string | null
+  triggerValue: string | null
+  lastValue: string | null
+  occurrence: number
+  pendingSince: string | null
+  firedAt: string
+  lastSeenAt: string
+  resolvedAt: string | null
+  resolveReason: string | null
+  durationSec: number | null
+  acked: boolean
+  ackedBy: string | null
+  ackedAt: string | null
+  ackComment: string | null
+  inMaintenance: boolean
+}
+
+export interface AlarmSummary {
+  firing: number
+  unacked: number
+  bySeverity: Record<AlarmSeverity, number>
+  latest: AlarmRecord[]
+  maintenanceNodes: number
+  engine: { lastEvalAt: string | null; lastEvalMs: number; lastError: string | null; tracked: number }
+}
+
+export interface AlarmRule {
+  id: number
+  name: string
+  alarmType: string
+  typeLabel: string
+  objectKind: string
+  severity: AlarmSeverity
+  enabled: boolean
+  builtin: boolean
+  scopeType: 'ALL' | 'GROUP' | 'NODE'
+  scopeId: number | null
+  scopeLabel: string
+  thresholdValue: number | null
+  thresholdMode: string
+  recoveryValue: number | null
+  durationSec: number
+  recoverySec: number
+  cooldownMin: number
+  objects: string[]
+  description: string | null
+  createdByName: string | null
+  createdAt: string
+  updatedByName: string | null
+  updatedAt: string
+}
+
+export interface AlarmRuleType {
+  type: string
+  label: string
+  objectKind: string
+  numeric: boolean
+  modes: string[]
+  defaultThreshold: number | null
+  defaultRecovery: number | null
+  defaultDurationSec: number
+  objectFilterable: boolean
+  description: string
+}
+
+export interface MaintenanceWindow {
+  id: number
+  nodeId: number
+  nodeName: string
+  reason: string
+  startsAt: string
+  endsAt: string
+  endedEarlyAt: string | null
+  createdBy: string | null
+  createdAt: string
+  active: boolean
+}

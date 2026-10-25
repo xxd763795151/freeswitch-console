@@ -37,6 +37,16 @@
         <el-table-column label="更新时间" width="110">
           <template #default="{ row }"><span class="muted">{{ fmtAgo(row.updatedAt) }}</span></template>
         </el-table-column>
+        <el-table-column v-if="auth.has(['gateway:control', 'diagnose:run'])" label="操作" width="210" fixed="right">
+          <template #default="{ row }">
+            <template v-if="auth.has('gateway:control')">
+              <el-button link type="primary" size="small" @click="act(row as any, 'register')">注册</el-button>
+              <el-button link type="warning" size="small" @click="act(row as any, 'unregister')">注销</el-button>
+              <el-button link type="danger" size="small" @click="act(row as any, 'kill')">删除</el-button>
+            </template>
+            <el-button v-if="auth.has('diagnose:run')" link size="small" @click="diagnose(row as any)">诊断</el-button>
+          </template>
+        </el-table-column>
       </el-table>
     </el-card>
 
@@ -47,7 +57,10 @@
         <el-alert v-else-if="detail?.state === 'NOREG'" type="info" :closable="false" style="margin-bottom: 8px"
                   title="NOREG：该网关配置为不注册（register=false），属于正常状态" />
         <KvTable :data="detail?.fields" />
-        <div class="muted" style="margin-top: 6px">更新于 {{ fmtTime(detail?.updatedAt) }}。网关运行态操作（重新注册 / 取消注册等）计划在 V1.5 提供。</div>
+        <div class="muted" style="margin-top: 6px">
+          更新于 {{ fmtTime(detail?.updatedAt) }}。<el-link type="primary" @click="refreshDetail">实时刷新</el-link>
+          。运行态删除不修改 XML 配置，重新扫描所属 Profile 后网关会恢复；涉及持久化配置的新增 / 编辑 / 删除不在平台范围内。
+        </div>
       </div>
     </el-drawer>
   </div>
@@ -55,9 +68,11 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { api } from '@/api/http'
+import { useAuthStore } from '@/stores/auth'
 import { useScopeStore } from '@/stores/scope'
+import { runOp } from '@/utils/ops'
 import { fmtAgo, fmtTime } from '@/utils/format'
 import type { NodeError } from '@/api/types'
 import NodeErrors from '@/components/NodeErrors.vue'
@@ -66,6 +81,8 @@ import KvTable from '@/components/KvTable.vue'
 interface Row { nodeId: number; nodeName: string; profile: string; name: string; state: string; status: string; abnormal: boolean; fields: Record<string, string>; updatedAt: string }
 
 const route = useRoute()
+const router = useRouter()
+const auth = useAuthStore()
 const scope = useScopeStore()
 const data = ref<{ rows: Row[]; errors: NodeError[] } | null>(null)
 const loading = ref(false)
@@ -104,12 +121,32 @@ async function open(row: Row) {
   current.value = row
   visible.value = true
   detail.value = row
+  await loadDetail(false)
+}
+
+async function loadDetail(refresh: boolean) {
+  const row = current.value
+  if (!row) return
   detailLoading.value = true
   try {
-    detail.value = await api.get<Row>(`/sip/gateways/${row.nodeId}/${encodeURIComponent(row.name)}`, { profile: row.profile })
+    detail.value = await api.get<Row>(`/sip/gateways/${row.nodeId}/${encodeURIComponent(row.name)}`, { profile: row.profile, refresh })
   } finally {
     detailLoading.value = false
   }
+}
+
+function refreshDetail() {
+  loadDetail(true)
+}
+
+/** 网关按 节点 + Profile + 名称 定位；服务端会在执行前重新核对网关所属 Profile。 */
+async function act(row: Row, action: 'register' | 'unregister' | 'kill') {
+  const r = await runOp(`/sip/gateways/${row.nodeId}/${encodeURIComponent(row.profile)}/${encodeURIComponent(row.name)}/${action}`)
+  if (r) setTimeout(() => load(true), 1500)
+}
+
+function diagnose(row: Row) {
+  router.push({ path: '/tools/gateway', query: { nodeId: String(row.nodeId), profile: row.profile, name: row.name } })
 }
 
 watch(() => scope.params, () => load(false), { deep: true })

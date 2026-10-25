@@ -42,6 +42,11 @@
             </el-option>
           </el-option-group>
         </el-select>
+        <el-tooltip v-if="auth.has('alarm:view')" :content="alarmTip">
+          <el-badge :value="alarmCount" :hidden="!alarmCount" :type="alarmCritical ? 'danger' : 'warning'" class="bell">
+            <el-icon class="bell-icon" @click="router.push('/monitor/alarms')"><Bell /></el-icon>
+          </el-badge>
+        </el-tooltip>
         <el-tooltip :content="socketConnected ? '实时连接正常' : '实时连接已断开，正在重连'">
           <el-icon :color="socketConnected ? '#67c23a' : '#f56c6c'" class="ws-dot"><Connection /></el-icon>
         </el-tooltip>
@@ -75,10 +80,11 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElNotification } from 'element-plus'
 import { useAuthStore } from '@/stores/auth'
 import { useScopeStore } from '@/stores/scope'
-import { menuRoutes, type MenuMeta } from '@/router'
+import { allowed, menuRoutes, type MenuMeta } from '@/router'
+import { api } from '@/api/http'
 import { socket } from '@/utils/ws'
 import { stateMeta } from '@/utils/format'
-import type { ConnState } from '@/api/types'
+import type { AlarmSummary, ConnState } from '@/api/types'
 
 const route = useRoute()
 const router = useRouter()
@@ -95,17 +101,17 @@ const menus = computed<MenuItem[]>(() => {
     const meta = r.meta as unknown as MenuMeta
     if (r.children) {
       const children = r.children
-        .filter(c => !(c.meta as unknown as MenuMeta).hidden && auth.has((c.meta as unknown as MenuMeta).perm ?? []))
+        .filter(c => !(c.meta as unknown as MenuMeta).hidden && allowed(c.meta as unknown as MenuMeta))
         .map(c => ({ path: c.path ? `${r.path}/${c.path}` : r.path, title: (c.meta as unknown as MenuMeta).title }))
       if (children.length) result.push({ path: r.path, title: meta.title, icon: meta.icon, children })
-    } else if (!meta.perm || auth.has(meta.perm)) {
+    } else if (allowed(meta)) {
       result.push({ path: r.path, title: meta.title, icon: meta.icon })
     }
   }
   return result
 })
 
-const activePath = computed(() => (route.name === 'node-detail' ? '/nodes' : route.path))
+const activePath = computed(() => (route.name === 'node-detail' ? '/nodes' : route.name === 'task-detail' ? '/tasks' : route.path))
 const scopeValue = computed(() => (scope.nodeId ? `n:${scope.nodeId}` : scope.groupId ? `g:${scope.groupId}` : 'all'))
 
 function onScope(v: string) {
@@ -123,6 +129,21 @@ async function onUserCommand(cmd: string) {
 
 const offs: Array<() => void> = []
 let timer: number | undefined
+let alarmTimer: number | undefined
+const alarmSummary = ref<AlarmSummary | null>(null)
+const alarmCount = computed(() => alarmSummary.value?.unacked ?? 0)
+const alarmCritical = computed(() => (alarmSummary.value?.bySeverity.CRITICAL ?? 0) > 0)
+const alarmTip = computed(() => {
+  const s = alarmSummary.value
+  if (!s) return '告警'
+  return s.firing ? `告警中 ${s.firing} 条（严重 ${s.bySeverity.CRITICAL}，未确认 ${s.unacked}）` : '当前没有告警'
+})
+
+/** 告警角标每 30 秒刷新一次（只读平台数据库，不访问 FreeSWITCH）。 */
+async function loadAlarms() {
+  if (!auth.has('alarm:view')) return
+  alarmSummary.value = await api.get<AlarmSummary>('/alarms/summary', undefined, true).catch(() => alarmSummary.value)
+}
 
 onMounted(() => {
   scope.refresh(true)
@@ -143,11 +164,14 @@ onMounted(() => {
     }
   }))
   timer = window.setInterval(() => scope.refresh(), 30_000)
+  loadAlarms()
+  alarmTimer = window.setInterval(loadAlarms, 30_000)
 })
 
 onUnmounted(() => {
   offs.forEach(f => f())
   window.clearInterval(timer)
+  window.clearInterval(alarmTimer)
 })
 </script>
 
@@ -164,6 +188,8 @@ onUnmounted(() => {
 .spacer { flex: 1; }
 .user { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; outline: none; }
 .ws-dot { font-size: 16px; }
+.bell { display: inline-flex; margin-right: 6px; }
+.bell-icon { font-size: 18px; cursor: pointer; color: #606266; }
 .main { padding: 16px; overflow: auto; }
 @media (max-width: 760px) { .scope-label { display: none; } }
 </style>

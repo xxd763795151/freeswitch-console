@@ -9,6 +9,10 @@
         <el-select v-model="q.status" placeholder="状态" clearable style="width: 130px" @change="load(1)">
           <el-option v-for="(label, k) in statusLabel" :key="k" :label="label" :value="k" />
         </el-select>
+        <el-select v-model="q.mode" placeholder="模式" clearable style="width: 110px" @change="load(1)">
+          <el-option label="api" value="API" />
+          <el-option label="bgapi" value="BGAPI" />
+        </el-select>
         <el-checkbox v-if="auth.has('command:history')" v-model="q.all" @change="load(1)">显示所有用户</el-checkbox>
         <div class="spacer" />
         <el-button icon="Refresh" @click="load()">刷新</el-button>
@@ -60,7 +64,7 @@ const router = useRouter()
 const page = ref<PageResult<History> | null>(null)
 const loading = ref(false)
 const size = ref(20)
-const q = reactive({ nodeId: undefined as number | undefined, keyword: '', status: '', all: false })
+const q = reactive({ nodeId: undefined as number | undefined, keyword: '', status: '', mode: '', all: false })
 const statusLabel: Record<string, string> = { SUCCESS: '成功', FAILED: '失败', ERROR: '错误', TIMEOUT: '超时', SUBMITTED: '已提交', REJECTED: '已拒绝' }
 
 function statusType(s: string) {

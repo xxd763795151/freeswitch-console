@@ -20,6 +20,12 @@ public final class Validators {
     /** 测试主叫名称：不含空格、逗号、引号、括号等会破坏 originate 参数的字符。 */
     public static final Pattern CALLER_ID_NAME = Pattern.compile("^[\\p{L}\\p{N}_.\\-]{1,32}$");
     public static final Pattern CALLER_ID_NUMBER = Pattern.compile("^[0-9+*#]{1,32}$");
+    /** 客户端生成的幂等请求号。 */
+    public static final Pattern REQUEST_ID = Pattern.compile("^[A-Za-z0-9\\-]{8,64}$");
+    /** SIP Call-ID：不含空白与控制字符。 */
+    public static final Pattern CALL_ID = Pattern.compile("^[\\x21-\\x7E]{1,255}$");
+    /** 追踪匹配号码：ESL 过滤值中 +、-、/ 有特殊含义，只允许数字与 * #。 */
+    public static final Pattern TRACE_NUMBER = Pattern.compile("^[0-9*#]{1,32}$");
 
     private Validators() {
     }
@@ -37,6 +43,19 @@ public final class Validators {
 
     public static String identifier(String value, String field) {
         return require(IDENTIFIER, value, field);
+    }
+
+    /** 网关名称。all / _all_ 在 sofia 命令中表示全部网关，不能作为单个网关的名称。 */
+    public static String gatewayName(String value) {
+        identifier(value, "网关名称");
+        if ("all".equalsIgnoreCase(value) || "_all_".equalsIgnoreCase(value)) {
+            throw BizException.badRequest("网关名称不能为 " + value + "（表示全部网关）");
+        }
+        return value;
+    }
+
+    public static String requestId(String value) {
+        return require(REQUEST_ID, value, "requestId");
     }
 
     /** 是否含有会破坏 ESL 协议帧的字符（换行、NUL）。 */

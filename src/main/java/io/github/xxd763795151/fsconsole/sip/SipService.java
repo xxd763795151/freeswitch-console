@@ -23,6 +23,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Predicate;
 
 /**
  * Sofia Profile / Gateway / 注册查询。Profile 与网关列表优先读取后台低频采集的缓存，
@@ -83,7 +84,12 @@ public class SipService {
                         errors.add(new NodeError(node.id(), node.name(), "Sofia 不可用: " + r.text()));
                     } else {
                         try {
-                            SofiaParser.withGatewayCounts(SofiaParser.profiles(r.body()), runtimeCache.gateways(node.id()))
+                            List<ProfileSummary> parsed = SofiaParser.profiles(r.body());
+                            if (!r.cached()) {
+                                // 新鲜查询结果同步到运行态缓存（与网关列表一致），工作台与“曾运行 Profile”随之更新
+                                runtimeCache.updateProfiles(node.id(), parsed);
+                            }
+                            SofiaParser.withGatewayCounts(parsed, runtimeCache.gateways(node.id()))
                                     .forEach(p -> rows.add(new ProfileRow(node.id(), node.name(), p, r.executedAt())));
                         } catch (IllegalArgumentException ex) {
                             errors.add(new NodeError(node.id(), node.name(), ex.getMessage()));
@@ -165,12 +171,17 @@ public class SipService {
 
     /** 网关详情。按 节点 + Profile + 名称 定位，避免不同 Profile 下同名网关产生歧义。 */
     public GatewayRow gatewayDetail(NodeInfo node, String profile, String name) {
-        Validators.identifier(name, "网关名称");
+        return gatewayDetail(node, profile, name, false);
+    }
+
+    /** @param refresh 跳过缓存重新查询（运行态操作前核对网关归属时使用） */
+    public GatewayRow gatewayDetail(NodeInfo node, String profile, String name, boolean refresh) {
+        Validators.gatewayName(name);
         if (StringUtils.hasText(profile)) {
             Validators.identifier(profile, "Profile");
         }
         CommandResult r = gateway.executeSync(CommandRequest.api(node.id(), "sofia xmlstatus gateway " + name)
-                .cache(settings.seconds(Setting.CACHE_GATEWAY_SEC)).build());
+                .cache(settings.seconds(Setting.CACHE_GATEWAY_SEC)).refresh(refresh).build());
         if (!r.ok() || r.text().startsWith("Invalid")) {
             throw new BizException(HttpStatus.NOT_FOUND, "网关不存在: " + r.text());
         }
@@ -251,6 +262,125 @@ public class SipService {
             }
         }
         return new RegistrationList(rows, errors, truncated);
+    }
+
+    /**
+     * 按需重新查询指定 Profile 的注册并返回第一条匹配记录（不使用缓存）。search 为 null 时查询整个 Profile。
+     * 结果被截断或无法解析时报错，避免把不完整结果当成“不存在”。
+     */
+    public Registration findRegistration(NodeInfo node, String profile, String search, Predicate<Registration> match) {
+        Validators.identifier(profile, "Profile");
+        String cmd = "sofia xmlstatus profile " + profile + " reg" + (search == null ? "" : " " + search);
+        CommandResult r = gateway.executeSync(CommandRequest.api(node.id(), cmd).heavy().build());
+        if (!r.ok() || r.text().startsWith("Invalid")) {
+            throw new BizException(HttpStatus.CONFLICT, "查询注册记录失败（Profile 不存在或 Sofia 不可用）: " + r.text());
+        }
+        if (r.truncated()) {
+            throw new BizException(HttpStatus.CONFLICT, "注册记录过多，查询结果被截断，无法确认目标终端");
+        }
+        try {
+            return SofiaParser.registrations(profile, r.body()).stream().filter(match).findFirst().orElse(null);
+        } catch (IllegalArgumentException e) {
+            throw new BizException(HttpStatus.BAD_GATEWAY, "注册记录无法解析: " + e.getMessage());
+        }
+    }
+
+    /**
+     * @param natHint     Contact 主机与实际来源地址不同（终端可能位于 NAT 后）时的提示
+     * @param expiryHint  即将过期等提示
+     */
+    public record RegistrationCheck(long nodeId, String nodeName, Registration registration, String natHint,
+                                    String expiryHint) {
+    }
+
+    /**
+     * @param registered 范围内是否存在该用户的当前注册（存在节点查询失败或结果截断时，false 不代表一定未注册）
+     */
+    public record RegistrationDiagnosis(String user, boolean registered, int nodeCount, List<RegistrationCheck> entries,
+                                        List<NodeError> errors, boolean truncated, String conclusion) {
+    }
+
+    /** 注册诊断：指定用户在授权范围内是否注册、所在节点 / Profile、剩余有效时间与 Contact。按需查询，不做全量扫描。 */
+    public RegistrationDiagnosis diagnoseRegistration(List<NodeInfo> nodes, String user, String domain, boolean refresh) {
+        if (!StringUtils.hasText(user)) {
+            throw BizException.badRequest("请输入要诊断的用户");
+        }
+        String u = user.trim();
+        Validators.require(Validators.SIP_TOKEN, u, "用户");
+        int at = u.indexOf('@');
+        String userPart = at > 0 ? u.substring(0, at) : u;
+        String realm = at > 0 ? u.substring(at + 1) : domain;
+        RegistrationList list = registrations(nodes, null, userPart, realm, null, refresh);
+        List<RegistrationCheck> entries = new ArrayList<>();
+        for (RegistrationRow row : list.rows()) {
+            Registration reg = row.registration();
+            String regUser = reg.user() == null ? "" : reg.user();
+            String regUserPart = regUser.contains("@") ? regUser.substring(0, regUser.indexOf('@')) : regUser;
+            String authUser = reg.sipAuthUser() == null ? "" : reg.sipAuthUser();
+            if (!userPart.equalsIgnoreCase(regUserPart) && !userPart.equalsIgnoreCase(authUser)) {
+                continue;
+            }
+            entries.add(new RegistrationCheck(row.nodeId(), row.nodeName(), reg, natHint(reg), expiryHint(reg)));
+        }
+        long enabled = nodes.stream().filter(NodeInfo::enabled).count();
+        String conclusion;
+        if (!entries.isEmpty()) {
+            long nodeCount = entries.stream().map(RegistrationCheck::nodeId).distinct().count();
+            conclusion = "用户 " + u + " 当前有 " + entries.size() + " 条注册，分布在 " + nodeCount + " 个节点";
+        } else if (!list.errors().isEmpty() || list.truncated()) {
+            conclusion = "未查到用户 " + u + " 的注册，但部分节点查询失败或结果被截断，结论不完整";
+        } else {
+            conclusion = "授权范围内 " + enabled + " 个节点均未查到用户 " + u + " 的当前注册";
+        }
+        return new RegistrationDiagnosis(u, !entries.isEmpty(), (int) enabled, entries, list.errors(), list.truncated(),
+                conclusion);
+    }
+
+    static String natHint(Registration reg) {
+        String host = contactHost(reg.contact());
+        if (host == null || reg.networkIp() == null || reg.networkIp().isEmpty()) {
+            return null;
+        }
+        if (!host.equalsIgnoreCase(reg.networkIp())) {
+            return "Contact 地址 " + host + " 与实际来源 " + reg.networkIp() + " 不同，终端可能位于 NAT 后";
+        }
+        return null;
+    }
+
+    static String expiryHint(Registration reg) {
+        Long left = reg.expiresInSeconds();
+        if (left == null) {
+            return null;
+        }
+        if (left <= 0) {
+            return "已到期，等待终端续注册或被清理";
+        }
+        return left < 60 ? "即将到期（剩余 " + left + " 秒）" : null;
+    }
+
+    /** sip:user@host:port;params 中的 host。 */
+    static String contactHost(String contact) {
+        if (contact == null) {
+            return null;
+        }
+        int at = contact.indexOf('@');
+        int start = at >= 0 ? at + 1 : contact.indexOf(':') + 1;
+        if (start <= 0 || start >= contact.length()) {
+            return null;
+        }
+        String rest = contact.substring(start);
+        if (rest.startsWith("[")) {
+            int close = rest.indexOf(']');
+            return close > 0 ? rest.substring(1, close) : null;
+        }
+        int end = rest.length();
+        for (char c : new char[]{':', ';', '>', '"', ' '}) {
+            int i = rest.indexOf(c);
+            if (i >= 0 && i < end) {
+                end = i;
+            }
+        }
+        return rest.substring(0, end);
     }
 
     private static boolean matches(Registration reg, String domain, String contact) {

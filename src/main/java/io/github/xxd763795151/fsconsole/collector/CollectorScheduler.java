@@ -1,5 +1,6 @@
 package io.github.xxd763795151.fsconsole.collector;
 
+import io.github.xxd763795151.fsconsole.common.BizException;
 import io.github.xxd763795151.fsconsole.esl.CommandRequest;
 import io.github.xxd763795151.fsconsole.esl.CommandResult;
 import io.github.xxd763795151.fsconsole.esl.EslCommandGateway;
@@ -20,11 +21,14 @@ import org.slf4j.LoggerFactory;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
 import org.springframework.core.annotation.Order;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.event.TransactionalEventListener;
 
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.EnumMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -53,7 +57,7 @@ public class CollectorScheduler {
 
     private static final Logger log = LoggerFactory.getLogger(CollectorScheduler.class);
 
-    enum Task {
+    public enum Task {
         STATUS(Setting.COLLECT_STATUS_SEC),
         COUNT(Setting.COLLECT_COUNT_SEC),
         SOFIA(Setting.COLLECT_SOFIA_SEC),
@@ -154,6 +158,36 @@ public class CollectorScheduler {
         }
     }
 
+    /**
+     * 状态变更后请求补采（合并为几秒后执行一次；正在执行时完成后再补一次）。
+     * 例如 Profile / 网关操作后补采 SOFIA、GATEWAY，模块加载卸载后重新探测 CAPABILITY。
+     */
+    public void requestResync(long nodeId, Task... tasks) {
+        for (Task t : tasks) {
+            requestSoon(nodeId, t);
+        }
+    }
+
+    /**
+     * 立即执行指定采集（不与同一任务的在途执行重叠，正在执行时复用其结果）。
+     * 节点离线或未启用时以 503 失败。
+     */
+    public CompletableFuture<Void> refreshNow(long nodeId, Task... tasks) {
+        Map<Task, Runner> map = runners.get(nodeId);
+        if (map == null || !connections.isOnline(nodeId)) {
+            return CompletableFuture.failedFuture(new BizException(HttpStatus.SERVICE_UNAVAILABLE,
+                    "节点 " + directory.nameOf(nodeId) + " 当前不在线，无法刷新"));
+        }
+        List<CompletableFuture<Void>> futures = new ArrayList<>();
+        for (Task t : tasks) {
+            Runner r = map.get(t);
+            if (r != null) {
+                futures.add(r.runNow());
+            }
+        }
+        return CompletableFuture.allOf(futures.toArray(CompletableFuture[]::new));
+    }
+
     private long periodMillis(Task task) {
         return settings.intValue(task.interval) * 1000L;
     }
@@ -210,11 +244,16 @@ public class CollectorScheduler {
             case CAPABILITY -> run(nodeId, "version", Duration.ofHours(1), false)
                     .thenCombine(run(nodeId, "show modules as json", settings.seconds(Setting.CACHE_MODULE_SEC), true),
                             (v, m) -> {
-                                Set<String> modules = m.ok()
-                                        ? ModuleParser.parse(m.body()).stream().map(ModuleParser.ModuleInfo::name)
-                                        .collect(Collectors.toSet())
-                                        : null;
-                                cache.updateCapabilities(nodeId, v.ok() ? v.text() : null, modules);
+                                String version = v.ok() ? v.text() : null;
+                                if (!m.ok() || m.truncated()) {
+                                    // 模块列表不可用或不完整时不更新能力数据（能力保持“未知”），记录为采集失败
+                                    cache.updateCapabilities(nodeId, version, null, null);
+                                    throw new IllegalStateException(m.truncated() ? "模块列表结果被截断，能力未知"
+                                            : "查询模块列表失败: " + m.text());
+                                }
+                                Set<String> modules = ModuleParser.parse(m.body()).stream()
+                                        .map(ModuleParser.ModuleInfo::name).collect(Collectors.toSet());
+                                cache.updateCapabilities(nodeId, version, modules, ModuleParser.apiNames(m.body()));
                                 return null;
                             });
         };
@@ -243,6 +282,10 @@ public class CollectorScheduler {
         private volatile ScheduledFuture<?> next;
         private volatile boolean cancelled;
         private volatile int failures;
+        /** 执行期间收到补采请求：本次完成后尽快再执行一次。 */
+        private volatile boolean rerun;
+        /** 当前在途执行（供 runNow 复用）。 */
+        private volatile CompletableFuture<Void> current;
 
         Runner(long nodeId, Task task) {
             this.nodeId = nodeId;
@@ -260,12 +303,33 @@ public class CollectorScheduler {
             next = timer.schedule(this::fire, Math.max(0, delayMs), TimeUnit.MILLISECONDS);
         }
 
-        /** 若下次执行在 delayMs 之后，则提前到 delayMs（用于事件触发的合并补采）。 */
+        /**
+         * 若下次执行在 delayMs 之后（或尚未安排、已执行过），则提前到 delayMs（用于事件触发的合并补采）；
+         * 正在执行时只做标记，完成后再补一次，保证同一任务不重叠。
+         */
         synchronized void scheduleSoon(long delayMs) {
+            if (running.get()) {
+                rerun = true;
+                return;
+            }
             ScheduledFuture<?> prev = next;
-            if (prev == null || prev.getDelay(TimeUnit.MILLISECONDS) > delayMs) {
+            if (prev == null || prev.isDone() || prev.getDelay(TimeUnit.MILLISECONDS) > delayMs) {
                 scheduleIn(delayMs);
             }
+        }
+
+        /** 立即执行；正在执行时返回在途执行。 */
+        CompletableFuture<Void> runNow() {
+            CompletableFuture<Void> inflight = current;
+            if (running.get() && inflight != null) {
+                return inflight;
+            }
+            CompletableFuture<Void> f = fire();
+            if (f == null) {
+                inflight = current;
+                return running.get() && inflight != null ? inflight : CompletableFuture.completedFuture(null);
+            }
+            return f;
         }
 
         void cancel() {
@@ -276,20 +340,21 @@ public class CollectorScheduler {
             }
         }
 
-        private void fire() {
+        /** @return 本次执行的 future；未执行（已取消、离线或上次未完成）时返回 null */
+        private CompletableFuture<Void> fire() {
             if (cancelled || stopped) {
-                return;
+                return null;
             }
             if (!connections.isOnline(nodeId)) {
                 // 离线时暂停采集，等待重连事件触发；周期性检查以防漏掉事件
                 if (task != Task.CAPABILITY) {
                     scheduleIn(periodMillis(task));
                 }
-                return;
+                return null;
             }
             if (!running.compareAndSet(false, true)) {
                 // 上次采集未完成，跳过本次（完成后会重新调度）
-                return;
+                return null;
             }
             long start = System.nanoTime();
             CompletableFuture<Void> f;
@@ -298,7 +363,7 @@ public class CollectorScheduler {
             } catch (RuntimeException e) {
                 f = CompletableFuture.failedFuture(e);
             }
-            f.whenComplete((v, e) -> {
+            CompletableFuture<Void> done = f.whenComplete((v, e) -> {
                 running.set(false);
                 long elapsedMs = (System.nanoTime() - start) / 1_000_000;
                 if (e == null) {
@@ -310,10 +375,15 @@ public class CollectorScheduler {
                     cache.recordCollect(nodeId, task.name(), false, msg, elapsedMs);
                     log.debug("节点 {} 采集 {} 失败({}次): {}", nodeId, task, failures, msg);
                 }
-                if (task != Task.CAPABILITY) {
+                if (rerun) {
+                    rerun = false;
+                    scheduleIn(1000);
+                } else if (task != Task.CAPABILITY) {
                     scheduleIn(nextDelay(elapsedMs));
                 }
             });
+            current = done;
+            return done;
         }
 
         private long nextDelay(long elapsedMs) {

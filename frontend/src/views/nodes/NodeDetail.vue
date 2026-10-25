@@ -92,10 +92,12 @@
             <div class="muted" style="margin-top: 6px">更新于 {{ fmtAgo(rt.profilesAt) }}。<el-link type="primary" @click="goScoped('/sip/profiles')">查看 Profile 详情</el-link></div>
           </el-tab-pane>
 
-          <el-tab-pane label="模块 / 能力" name="modules">
-            <div class="muted" style="margin-bottom: 8px">连接就绪时执行一次能力探测（version、show modules，只读）。</div>
-            <el-tag v-for="m in rt.modules ?? []" :key="m" style="margin: 3px" :type="m === 'mod_sofia' ? 'success' : 'info'">{{ m }}</el-tag>
-            <el-empty v-if="!rt.modules" description="尚未探测（节点离线或探测失败）" :image-size="60" />
+          <el-tab-pane label="模块 / 能力" name="modules" lazy>
+            <CapabilityPanel :node-id="id" />
+          </el-tab-pane>
+
+          <el-tab-pane v-if="auth.has('alarm:view')" label="告警 / 维护" name="alarms" lazy>
+            <NodeAlarmPanel :node-id="id" />
           </el-tab-pane>
 
           <el-tab-pane label="最近操作" name="ops">
@@ -115,6 +117,7 @@
           <el-button v-perm="'gateway:view'" @click="goScoped('/sip/gateways')">查看该节点网关</el-button>
           <el-button v-perm="'log:view'" @click="goScoped('/logs')">实时日志</el-button>
           <el-button v-perm="'command:execute'" @click="goScoped('/console')">命令控制台</el-button>
+          <el-button v-perm="'diagnose:run'" @click="router.push({ path: '/tools/health', query: { nodeId: String(id) } })">健康检查</el-button>
         </div>
       </el-card>
     </template>
@@ -126,16 +129,20 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { api } from '@/api/http'
+import { useAuthStore } from '@/stores/auth'
 import { useScopeStore } from '@/stores/scope'
 import { fmtAgo, fmtDuration, fmtTime } from '@/utils/format'
 import type { AuditEntry, ConnLog, NodeInfo, RuntimeSnapshot } from '@/api/types'
 import StateTag from '@/components/StateTag.vue'
+import CapabilityPanel from './CapabilityPanel.vue'
+import NodeAlarmPanel from './NodeAlarmPanel.vue'
 
 interface Detail { node: NodeInfo; runtime: RuntimeSnapshot; recentOperations: AuditEntry[] | null; connLogs: ConnLog[] }
 
 const route = useRoute()
 const router = useRouter()
 const scope = useScopeStore()
+const auth = useAuthStore()
 const detail = ref<Detail | null>(null)
 const loading = ref(false)
 const tab = ref('basic')

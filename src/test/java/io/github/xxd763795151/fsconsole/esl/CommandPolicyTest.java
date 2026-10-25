@@ -48,6 +48,37 @@ class CommandPolicyTest {
     }
 
     @Test
+    void sofiaRuntimeOperationsRequireFeaturePermissions() {
+        assertRisk("sofia profile internal start", RiskLevel.CHANGE, "profile:control");
+        assertRisk("sofia profile internal rescan", RiskLevel.CHANGE, "profile:control");
+        assertRisk("sofia profile internal rescan reloadxml", RiskLevel.CHANGE, "profile:control");
+        assertRisk("sofia profile internal stop", RiskLevel.HIGH, "profile:control");
+        assertRisk("sofia profile internal restart", RiskLevel.HIGH, "profile:control");
+        assertRisk("sofia profile external register gw1", RiskLevel.CHANGE, "gateway:control");
+        assertRisk("sofia profile external unregister gw1", RiskLevel.CHANGE, "gateway:control");
+        assertRisk("sofia profile external killgw gw1", RiskLevel.CHANGE, "gateway:control");
+        assertRisk("sofia profile external register all", RiskLevel.HIGH, "gateway:control");
+        assertRisk("sofia profile external unregister", RiskLevel.HIGH, "gateway:control");
+        assertRisk("sofia profile external killgw _all_", RiskLevel.HIGH, "gateway:control");
+        assertRisk("sofia profile internal flush_inbound_reg abc@1.2.3.4", RiskLevel.CHANGE, "registration:control");
+        assertRisk("sofia profile internal flush_inbound_reg", RiskLevel.HIGH, "registration:control");
+        assertRisk("sofia profile internal flush_inbound_reg abc reboot", RiskLevel.HIGH, "registration:control");
+        assertRisk("sofia profile internal siptrace on", RiskLevel.CHANGE, "trace:control");
+        assertRisk("sofia global siptrace off", RiskLevel.CHANGE, "trace:control");
+        assertRisk("sofia tracelevel debug", RiskLevel.CHANGE, "trace:control");
+        assertRisk("sofia global standby", RiskLevel.HIGH, "profile:control");
+        assertThat(CommandPolicy.classify("sofia profile external gwlist down").level()).isEqualTo(RiskLevel.READ);
+        assertThat(CommandPolicy.classify("sofia global recover").level()).isEqualTo(RiskLevel.HIGH);
+        assertThat(CommandPolicy.classify("sofia profile internal frobnicate").level()).isEqualTo(RiskLevel.HIGH);
+    }
+
+    private static void assertRisk(String cmd, RiskLevel level, String permission) {
+        CommandRisk risk = CommandPolicy.classify(cmd);
+        assertThat(risk.level()).as(cmd).isEqualTo(level);
+        assertThat(risk.permissions()).as(cmd).containsExactly(permission);
+    }
+
+    @Test
     void heavyQueries() {
         assertThat(CommandPolicy.classify("show channels").heavy()).isTrue();
         assertThat(CommandPolicy.classify("show channels as json").heavy()).isTrue();

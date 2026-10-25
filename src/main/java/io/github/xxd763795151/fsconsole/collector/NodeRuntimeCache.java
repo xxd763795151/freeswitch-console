@@ -27,6 +27,9 @@ import java.util.concurrent.ConcurrentHashMap;
 @Component
 public class NodeRuntimeCache implements NodeEventListener {
 
+    private static final int MAX_GATEWAY_EVENTS = 200;
+    private static final int MAX_KNOWN_PROFILES = 200;
+
     private final Map<Long, NodeRuntime> runtimes = new ConcurrentHashMap<>();
     private final NodeConnectionManager connections;
     private final EslCommandGateway gateway;
@@ -98,10 +101,40 @@ public class NodeRuntimeCache implements NodeEventListener {
         r.countsAt = Instant.now();
     }
 
-    void updateProfiles(long nodeId, List<ProfileSummary> profiles) {
+    public void updateProfiles(long nodeId, List<ProfileSummary> profiles) {
         NodeRuntime r = runtime(nodeId);
         r.profiles = List.copyOf(profiles);
         r.profilesAt = Instant.now();
+        profiles.forEach(p -> {
+            if (r.knownProfiles.size() < MAX_KNOWN_PROFILES) {
+                r.knownProfiles.add(p.name());
+            }
+        });
+    }
+
+    /** 曾经运行过的 Profile 名称（含当前未运行的）。 */
+    public List<String> knownProfiles(long nodeId) {
+        return runtime(nodeId).knownProfiles.stream().sorted().toList();
+    }
+
+    /** 最近的网关状态变化事件（新的在前）；gatewayName 为空时返回全部。 */
+    public List<GatewayStateEvent> gatewayEvents(long nodeId, String gatewayName) {
+        NodeRuntime r = runtime(nodeId);
+        List<GatewayStateEvent> list;
+        synchronized (r.gatewayEvents) {
+            list = new ArrayList<>(r.gatewayEvents);
+        }
+        java.util.Collections.reverse(list);
+        return gatewayName == null ? list : list.stream().filter(e -> gatewayName.equals(e.gateway())).toList();
+    }
+
+    /** 已加载模块提供的 API 命令名；null 表示尚未探测或探测失败。 */
+    public Set<String> apiNames(long nodeId) {
+        return runtime(nodeId).apiNames;
+    }
+
+    public Instant capabilitiesAt(long nodeId) {
+        return runtime(nodeId).capabilitiesAt;
     }
 
     public void updateGateways(long nodeId, List<Map<String, String>> gateways) {
@@ -111,7 +144,7 @@ public class NodeRuntimeCache implements NodeEventListener {
         r.dataIncomplete = false;
     }
 
-    void updateCapabilities(long nodeId, String version, Set<String> modules) {
+    void updateCapabilities(long nodeId, String version, Set<String> modules, Set<String> apiNames) {
         NodeRuntime r = runtime(nodeId);
         if (version != null) {
             r.version = version;
@@ -119,6 +152,9 @@ public class NodeRuntimeCache implements NodeEventListener {
         if (modules != null) {
             r.modules = Set.copyOf(modules);
             r.sofiaAvailable = modules.contains("mod_sofia");
+        }
+        if (apiNames != null) {
+            r.apiNames = Set.copyOf(apiNames);
         }
         r.capabilitiesAt = Instant.now();
     }
@@ -161,7 +197,18 @@ public class NodeRuntimeCache implements NodeEventListener {
     private void onGatewayState(long nodeId, EslEvent event) {
         String name = event.header("Gateway");
         String state = event.header("State");
+        // 事件头 Ping-Status 才是网关 UP/DOWN 状态；Status 是最近一次注册请求的 SIP 响应码，不能写入网关 status
+        String pingStatus = event.header("Ping-Status");
         NodeRuntime r = runtime(nodeId);
+        if (name != null) {
+            synchronized (r.gatewayEvents) {
+                r.gatewayEvents.addLast(new GatewayStateEvent(Instant.now(), name, state, pingStatus,
+                        event.header("Status"), event.header("Phrase")));
+                while (r.gatewayEvents.size() > MAX_GATEWAY_EVENTS) {
+                    r.gatewayEvents.pollFirst();
+                }
+            }
+        }
         List<Map<String, String>> current = r.gateways;
         if (name != null && state != null && current != null) {
             List<Map<String, String>> updated = new ArrayList<>(current.size());
@@ -169,9 +216,8 @@ public class NodeRuntimeCache implements NodeEventListener {
                 if (name.equals(g.get("name"))) {
                     Map<String, String> copy = new LinkedHashMap<>(g);
                     copy.put("state", state);
-                    String status = event.header("Status");
-                    if (status != null) {
-                        copy.put("status", status);
+                    if (pingStatus != null) {
+                        copy.put("status", pingStatus);
                     }
                     updated.add(copy);
                 } else {

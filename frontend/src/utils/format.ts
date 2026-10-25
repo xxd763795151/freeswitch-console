@@ -105,3 +105,56 @@ export function download(filename: string, content: string, type = 'text/plain;c
   a.click()
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
+
+export const capabilityMeta: Record<string, { label: string; type: TagType }> = {
+  SUPPORTED: { label: '支持', type: 'success' },
+  UNSUPPORTED: { label: '不支持', type: 'danger' },
+  UNKNOWN: { label: '未知', type: 'info' }
+}
+
+export const taskStatusMeta: Record<string, { label: string; type: TagType }> = {
+  PENDING: { label: '等待中', type: 'info' },
+  RUNNING: { label: '执行中', type: 'primary' },
+  SUCCESS: { label: '成功', type: 'success' },
+  PARTIAL: { label: '部分成功', type: 'warning' },
+  FAILED: { label: '失败', type: 'danger' },
+  TIMEOUT: { label: '超时', type: 'warning' },
+  CANCELLED: { label: '已取消', type: 'info' },
+  UNKNOWN: { label: '结果未知', type: 'warning' }
+}
+
+export const healthResultMeta: Record<string, { label: string; type: TagType }> = {
+  PASS: { label: '正常', type: 'success' },
+  WARN: { label: '警告', type: 'warning' },
+  FAIL: { label: '异常', type: 'danger' },
+  SKIP: { label: '跳过', type: 'info' },
+  UNKNOWN: { label: '未完成', type: 'info' }
+}
+
+export const sipTraceOffMeta: Record<string, { label: string; type: TagType }> = {
+  NOT_OWNER: { label: '无需关闭', type: 'info' },
+  PENDING: { label: '待关闭', type: 'warning' },
+  DONE: { label: '已关闭', type: 'success' },
+  FAILED: { label: '关闭失败', type: 'danger' },
+  ABANDONED: { label: '无法关闭', type: 'danger' }
+}
+
+/** SIP 消息摘要：请求行或状态行。 */
+export function sipSummary(m: { request: boolean; method: string | null; requestUri: string | null; statusCode: number | null; reason: string | null }) {
+  if (m.request) return `${m.method ?? ''} ${m.requestUri ?? ''}`
+  if (m.statusCode != null) return `${m.statusCode} ${m.reason ?? ''}${m.method ? ` (${m.method})` : ''}`
+  return '(无法解析的消息)'
+}
+
+export const severityMeta: Record<string, { label: string; type: TagType }> = {
+  CRITICAL: { label: '严重', type: 'danger' },
+  WARNING: { label: '警告', type: 'warning' },
+  INFO: { label: '提示', type: 'info' }
+}
+
+export const thresholdModeLabel: Record<string, string> = {
+  NONE: '无阈值（条件成立即异常）',
+  AUTO: '平台内置判定',
+  ABSOLUTE: '绝对值',
+  PERCENT: '百分比'
+}

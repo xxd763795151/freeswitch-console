@@ -1,5 +1,6 @@
 package io.github.xxd763795151.fsconsole.node.controller;
 
+import io.github.xxd763795151.fsconsole.collector.CapabilityService;
 import io.github.xxd763795151.fsconsole.common.BizException;
 import io.github.xxd763795151.fsconsole.common.Result;
 import io.github.xxd763795151.fsconsole.esl.ConnectionTester;
@@ -40,9 +41,12 @@ public class NodeController {
     private final NodeAccessService access;
     private final NodeConnectionManager connections;
     private final AuditService auditService;
+    private final CapabilityService capabilities;
 
     public NodeController(NodeService nodeService, NodeQueryService queryService, NodeDirectory directory,
-                          NodeAccessService access, NodeConnectionManager connections, AuditService auditService) {
+                          NodeAccessService access, NodeConnectionManager connections, AuditService auditService,
+                          CapabilityService capabilities) {
+        this.capabilities = capabilities;
         this.nodeService = nodeService;
         this.queryService = queryService;
         this.directory = directory;
@@ -67,6 +71,20 @@ public class NodeController {
     @PreAuthorize("hasAuthority('node:view')")
     public Result<NodeDetail> detail(@PathVariable long id) {
         return Result.ok(queryService.detail(access.check(id), SecurityUtils.hasPermission("audit:view")));
+    }
+
+    /** 节点能力（支持 / 不支持 / 未知），来自连接后的只读探测。 */
+    @GetMapping("/{id}/capabilities")
+    @PreAuthorize("hasAuthority('node:view')")
+    public Result<CapabilityService.CapabilityView> capabilities(@PathVariable long id) {
+        return Result.ok(capabilities.view(access.check(id)));
+    }
+
+    /** 手动重新探测能力（只读命令，每节点每分钟最多一次）。 */
+    @PostMapping("/{id}/capabilities/refresh")
+    @PreAuthorize("hasAuthority('node:view')")
+    public Result<CapabilityService.CapabilityView> refreshCapabilities(@PathVariable long id) {
+        return Result.ok(capabilities.refresh(access.check(id)));
     }
 
     @GetMapping("/{id}/conn-logs")
