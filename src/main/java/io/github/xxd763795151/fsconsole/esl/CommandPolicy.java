@@ -63,7 +63,8 @@ public final class CommandPolicy {
             "originate", Set.of(),
             "getenv", Set.of());
 
-    private static final Set<String> FSCTL_READ = Set.of("sps", "max_sessions", "loglevel", "debug_level",
+    // fsctl loglevel 无参数时在部分版本中会设置 DISABLE，不能归为只读。
+    private static final Set<String> FSCTL_READ = Set.of("sps", "max_sessions", "debug_level",
             "last_sps", "min_idle_cpu", "max_dtmf_duration", "min_dtmf_duration", "default_dtmf_duration");
     private static final Set<String> FSCTL_CHANGE = Set.of("loglevel", "debug_level", "flush_db_handles",
             "calibrate_clock", "debug_sql");
@@ -207,6 +208,10 @@ public final class CommandPolicy {
     private static CommandRisk fsctl(String[] t) {
         String sub = t.length >= 2 ? t[1].toLowerCase(Locale.ROOT) : "";
         boolean noArg = t.length == 2;
+        if ("loglevel".equals(sub) && noArg) {
+            return new CommandRisk("fsctl", RiskLevel.CHANGE, Set.of(), false,
+                    "fsctl loglevel 不带参数可能禁用整个 FreeSWITCH 进程的日志，并非只读查询");
+        }
         if ("last_sps".equals(sub) || noArg && FSCTL_READ.contains(sub)) {
             return read("fsctl", false);
         }

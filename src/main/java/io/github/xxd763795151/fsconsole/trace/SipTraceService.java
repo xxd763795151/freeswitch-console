@@ -17,7 +17,6 @@ import io.github.xxd763795151.fsconsole.esl.EslCommandGateway;
 import io.github.xxd763795151.fsconsole.esl.NodeConnectionManager;
 import io.github.xxd763795151.fsconsole.esl.NodeStateChangedEvent;
 import io.github.xxd763795151.fsconsole.esl.parser.SofiaParser.ProfileSummary;
-import io.github.xxd763795151.fsconsole.log.LogHub;
 import io.github.xxd763795151.fsconsole.node.dto.NodeChangedEvent;
 import io.github.xxd763795151.fsconsole.node.dto.NodeInfo;
 import io.github.xxd763795151.fsconsole.node.service.NodeDirectory;
@@ -82,7 +81,7 @@ public class SipTraceService implements SipTraceCapture.Listener {
     static final int MAX_OFF_ATTEMPTS = 5;
     private static final Duration RELEASE_GRACE = Duration.ofSeconds(15);
     private static final Duration SHUTDOWN_BUDGET = Duration.ofSeconds(5);
-    private static final int DEBUG_LEVEL = 7;
+    private static final String CORE_LEVEL_NOTE = "核心日志级别未知，平台不自动查询或修改；若核心级别未允许 DEBUG，可能捕获不到 SIP 消息，请管理员评估负载后核对";
     private static final int MAX_CALLS = 500;
 
     public enum Mode { MANAGED, CAPTURE_ONLY }
@@ -104,7 +103,6 @@ public class SipTraceService implements SipTraceCapture.Listener {
     private final NodeDirectory directory;
     private final SettingsService settings;
     private final AuditService auditService;
-    private final LogHub logHub;
     private final Clock clock;
 
     /** 内存中的会话（进行中与结束后保留期内的）。 */
@@ -122,7 +120,7 @@ public class SipTraceService implements SipTraceCapture.Listener {
 
     public SipTraceService(SipTraceSessionMapper mapper, NodeConnectionManager connections, EslCommandGateway gateway,
                            CommandAuthorizer authorizer, CapabilityService capabilities, NodeRuntimeCache runtimeCache,
-                           NodeDirectory directory, SettingsService settings, AuditService auditService, LogHub logHub,
+                           NodeDirectory directory, SettingsService settings, AuditService auditService,
                            Clock clock) {
         this.mapper = mapper;
         this.connections = connections;
@@ -133,7 +131,6 @@ public class SipTraceService implements SipTraceCapture.Listener {
         this.directory = directory;
         this.settings = settings;
         this.auditService = auditService;
-        this.logHub = logHub;
         this.clock = clock;
     }
 
@@ -172,7 +169,7 @@ public class SipTraceService implements SipTraceCapture.Listener {
     }
 
     /**
-     * @param coreLevelOk 核心日志级别是否不低于 DEBUG；无法查询时为 null
+     * @param coreLevelOk 保留兼容字段，当前为 null：无可靠只读查询，不使用会改变级别的 fsctl loglevel 探测
      */
     public record NodeStatus(long nodeId, String nodeName, boolean online, String coreLogLevel, Integer coreLogLevelNum,
                              Boolean coreLevelOk, boolean captureOpen, boolean captureConnected, int bufferedMessages,
@@ -301,10 +298,7 @@ public class SipTraceService implements SipTraceCapture.Listener {
                 s.incomplete = true;
                 s.note("SIP Trace 日志连接尚未就绪，开始阶段的消息可能缺失");
             }
-            LogHub.CoreLevel core = logHub.coreLevel(node.id());
-            if (core != null && core.level() < DEBUG_LEVEL) {
-                s.note("FreeSWITCH 核心日志级别为 " + core.name() + "，低于 DEBUG，siptrace 输出不会送达平台（平台不修改日志级别）");
-            }
+            s.note(CORE_LEVEL_NOTE);
             if (needOn) {
                 handOverPendingOffs(node.id(), profile);
                 CommandResult r;
@@ -632,7 +626,6 @@ public class SipTraceService implements SipTraceCapture.Listener {
     /** 节点的 SIP Trace 状态：核心日志级别、各 Profile 的托管 / 捕获情况、上限。 */
     public NodeStatus status(NodeInfo node) {
         boolean online = connections.isOnline(node.id());
-        LogHub.CoreLevel core = online ? logHub.coreLevel(node.id()) : null;
         Set<String> names = new TreeSet<>(runtimeCache.knownProfiles(node.id()));
         Set<String> runningNames = new HashSet<>();
         runtimeCache.profiles(node.id()).forEach(p -> {
@@ -660,18 +653,15 @@ public class SipTraceService implements SipTraceCapture.Listener {
             profiles.add(new ProfileStatus(name, runningNames.contains(name), c[0], c[1], c[0] > 0, offPending.contains(name)));
         }
         List<String> notes = new ArrayList<>();
-        Boolean coreOk = core == null ? null : core.level() >= DEBUG_LEVEL;
-        if (Boolean.FALSE.equals(coreOk)) {
-            notes.add("核心日志级别为 " + core.name() + "，低于 DEBUG，siptrace 输出不会送达平台；平台不修改日志级别，如需调整请评估负载后自行设置");
-        } else if (online && core == null) {
-            notes.add("无法查询核心日志级别；若低于 DEBUG，将捕获不到 SIP 消息");
+        if (online) {
+            notes.add(CORE_LEVEL_NOTE);
         }
         notes.add("FreeSWITCH 没有只读命令可查询 siptrace 状态：平台只关闭自己开启的跟踪；如该 Profile 的 siptrace 已在平台外开启，请选择“仅捕获”，否则结束时平台会将其关闭");
         notes.add("跟踪输出不含 Profile，同一节点多个 Profile 同时跟踪时消息混合，所属 Profile 按本端地址与 Call-ID 推断");
         SipTraceCapture cap = captures.get(node.id());
         int onNode = (int) sessions.values().stream().filter(x -> x.active && x.nodeId == node.id()).count();
-        return new NodeStatus(node.id(), node.name(), online, core == null ? null : core.name(),
-                core == null ? null : core.level(), coreOk, cap != null && cap.isOpen(), cap != null && cap.connected(),
+        return new NodeStatus(node.id(), node.name(), online, null, null, null,
+                cap != null && cap.isOpen(), cap != null && cap.connected(),
                 cap == null ? 0 : cap.size(), activeNodeIds().size(), settings.intValue(Setting.SIP_TRACE_MAX_NODES), onNode,
                 settings.intValue(Setting.SIP_TRACE_MAX_SESSIONS_PER_NODE), profiles, notes);
     }

@@ -17,6 +17,14 @@ class CommandPolicyTest {
     }
 
     @ParameterizedTest
+    @ValueSource(strings = {"fsctl loglevel", " FSCTL  LOGLEVEL ", "fsctl loglevel debug", "fsctl loglevel 7",
+            "fsctl loglevel disable"})
+    void coreLogLevelCommandsAlwaysChangeState(String cmd) {
+        assertThat(CommandPolicy.classify(cmd).level()).isEqualTo(RiskLevel.CHANGE);
+        assertThat(CommandPolicy.classify(cmd).level().requiresConfirm()).isTrue();
+    }
+
+    @ParameterizedTest
     @ValueSource(strings = {"system ls", "bg_system rm -rf /", "spawn x", "lua x.lua", "luarun x.lua", "perl x",
             "python x", "jsrun x", "eval ${system ls}", "expand system ls", "sched_api +1 none system ls",
             "xml_wrap system ls", "json {}", "bgapi status", "status ${uptime}", "status\nexit", "uuid_setvar u v $${x}"})

@@ -2,6 +2,8 @@ package io.github.xxd763795151.fsconsole.trace;
 
 import org.junit.jupiter.api.Test;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -64,6 +66,22 @@ class SipTraceCaptureTest {
         c.accept(message("recv", "OPTIONS sip:example.com SIP/2.0", "10.0.0.1:5060", "x"));
         assertThat(received.getFirst().profile()).isEqualTo("internal");
         assertThat(received.getFirst().profileSource()).isEqualTo("ONLY_TRACED");
+    }
+
+    @Test
+    void capturesUnindentedConsoleSampleAndMasksItsAuthorization() throws IOException {
+        SipTraceCapture c = capture(100, 1000);
+        c.context(Map.of("192.0.2.10:5060", "internal"), Set.of("internal"));
+        try (var input = getClass().getResourceAsStream("/trace/siptrace-console-register.txt")) {
+            c.accept(new String(input.readAllBytes(), StandardCharsets.UTF_8));
+        }
+        assertThat(received).hasSize(2).allMatch(m -> !m.incomplete() && !m.truncated());
+        assertThat(received).extracting(SipMessage::method).containsExactly("REGISTER", "REGISTER");
+        assertThat(received).extracting(SipMessage::callId).containsOnly("console-register-sample");
+        assertThat(received).extracting(SipMessage::profile).containsOnly("internal");
+        assertThat(received.getLast().statusCode()).isEqualTo(200);
+        assertThat(received.getFirst().text()).contains("Authorization: Digest ******").doesNotContain("sample-digest-response");
+        assertThat(losses).isEmpty();
     }
 
     @Test

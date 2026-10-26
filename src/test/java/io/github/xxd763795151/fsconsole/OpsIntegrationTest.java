@@ -631,8 +631,12 @@ class OpsIntegrationTest extends ItSupport {
     void managedSipTraceSessionsShareOneTraceAndCaptureMessages() throws Exception {
         assertThat(viewer.get("/sip-trace/sessions").status()).isEqualTo(403);
         JsonNode status = ops.get("/sip-trace/nodes/" + nodeId + "/status").data();
-        assertThat(status.path("coreLogLevel").asString()).isEqualTo("DEBUG");
-        assertThat(status.path("coreLevelOk").asBoolean()).isTrue();
+        assertThat(status.path("coreLogLevel").isNull()).isTrue();
+        assertThat(status.path("coreLogLevelNum").isNull()).isTrue();
+        assertThat(status.path("coreLevelOk").isNull()).isTrue();
+        assertThat(status.path("notes").toString()).contains("核心日志级别未知");
+        assertThat(received("fsctl loglevel")).isEmpty();
+        assertThat(sim.coreLogLevel()).isEqualTo(7);
         assertThat(status.path("profiles").toString()).contains("internal").contains("external");
 
         String requestId = rid();
@@ -670,6 +674,12 @@ class OpsIntegrationTest extends ItSupport {
             }
         }, Duration.ofSeconds(10));
         JsonNode page = sipMessages(ops, id1, "");
+        // 模拟器交替输出 DEBUG 分片和 CONSOLE 整块，两种格式都应收齐并解析。
+        for (JsonNode message : page.path("messages")) {
+            assertThat(message.path("method").asString()).isEqualTo("REGISTER");
+            assertThat(message.path("callId").asString()).startsWith("sim-trace-");
+            assertThat(message.path("incomplete").asBoolean()).isFalse();
+        }
         JsonNode m0 = page.path("messages").get(0);
         assertThat(m0.path("method").asString()).isEqualTo("REGISTER");
         assertThat(m0.path("request").asBoolean()).isTrue();
@@ -706,6 +716,8 @@ class OpsIntegrationTest extends ItSupport {
         Thread.sleep(700);
         assertThat(sipMessages(ops, id1, "").path("messages").size()).isEqualTo(count);
         assertThat(sipSession(id1).path("live").asBoolean()).isTrue();
+        assertThat(received("fsctl loglevel")).isEmpty();
+        assertThat(sim.coreLogLevel()).isEqualTo(7);
     }
 
     @Test

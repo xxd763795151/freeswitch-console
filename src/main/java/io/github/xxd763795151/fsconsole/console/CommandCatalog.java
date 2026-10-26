@@ -89,9 +89,7 @@ public final class CommandCatalog {
                     "fsctl last_sps", "所有版本", false),
             entry("fsctl_max_sessions", "运行参数", "最大会话限制", "fsctl max_sessions", "查询最大会话数限制", List.of(),
                     "fsctl max_sessions", "所有版本", false),
-            entry("fsctl_sps", "运行参数", "SPS 限制", "fsctl sps", "查询 SPS 限制", List.of(), "fsctl sps", "所有版本", false),
-            entry("fsctl_loglevel", "运行参数", "当前日志级别", "fsctl loglevel", "查询核心日志级别", List.of(),
-                    "fsctl loglevel", "所有版本", false));
+            entry("fsctl_sps", "运行参数", "SPS 限制", "fsctl sps", "查询 SPS 限制", List.of(), "fsctl sps", "所有版本", false));
 
     private CommandCatalog() {
     }

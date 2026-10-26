@@ -105,7 +105,7 @@ java -jar freeswitch-console-1.0.0.jar --spring.profiles.active=mysql \
 
 终端测试的音频地址是 FreeSWITCH 主机上的文件路径（FreeSWITCH 进程需有读取权限）；使用 HTTP/HTTPS 音频需节点加载 `mod_http_cache`。测试进行中平台为该节点额外建立一条 Channel 事件连接，只按 Unique-ID 接收测试通话的事件，测试结束 60 秒后自动关闭。
 
-通话追踪与 SIP Trace 也各自按需建立一条连接，无会话时释放；因此单个节点最多同时有 6 条 ESL 连接（命令、基础事件常驻，实时日志、终端测试事件、通话追踪事件、SIP Trace 日志按需）。SIP Trace 经 DEBUG 级别日志捕获：FreeSWITCH 核心日志级别（`fsctl loglevel`）低于 DEBUG 时捕获不到报文，平台只提示、不修改日志级别；开启 siptrace 会增加节点日志输出，请按需短时使用。
+通话追踪与 SIP Trace 也各自按需建立一条连接，无会话时释放；因此单个节点最多同时有 6 条 ESL 连接（命令、基础事件常驻，实时日志、终端测试事件、通话追踪事件、SIP Trace 日志按需）。SIP Trace 经 DEBUG 级别日志捕获：核心日志级别未允许 DEBUG 时可能捕获不到报文。平台不自动查询或修改核心日志级别，显示未知并提示管理员核对；无参数的 `fsctl loglevel` 在 FreeSWITCH 1.10.12 等版本会禁用日志，不能用于只读查询。开启 siptrace 会增加节点日志输出，请按需短时使用。
 
 ## 低负载设计要点
 

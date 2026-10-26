@@ -1,7 +1,11 @@
 package io.github.xxd763795151.fsconsole.trace;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -144,5 +148,144 @@ class SipTraceParserTest {
         assertThat(r.reason()).isEqualTo("Unauthorized");
         assertThat(r.method()).isEqualTo("REGISTER");
         assertThat(r.toMessage(1, null, null).summary()).isEqualTo("401 Unauthorized (REGISTER)");
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {1, 17, 8192})
+    void parsesConsoleRegisterSampleWithoutIndentOrClosingSeparator(int chunkSize) throws IOException {
+        String text;
+        try (var input = getClass().getResourceAsStream("/trace/siptrace-console-register.txt")) {
+            text = new String(input.readAllBytes(), StandardCharsets.UTF_8);
+        }
+        SipTraceParser p = new SipTraceParser(8000);
+        List<SipTraceParser.Block> blocks = new ArrayList<>();
+        for (int i = 0; i < text.length(); i += chunkSize) {
+            blocks.addAll(p.accept(text.substring(i, Math.min(text.length(), i + chunkSize)), Instant.now()));
+        }
+        assertThat(blocks).hasSize(2).allMatch(b -> !b.incomplete() && !b.truncated());
+        assertThat(blocks).extracting(SipTraceParser.Block::send).containsExactly(false, true);
+        SipMessage.Parsed request = SipMessage.parse(blocks.getFirst(), false);
+        SipMessage.Parsed response = SipMessage.parse(blocks.getLast(), false);
+        assertThat(request.method()).isEqualTo("REGISTER");
+        assertThat(request.callId()).isEqualTo("console-register-sample");
+        assertThat(request.cseq()).isEqualTo("168 REGISTER");
+        assertThat(request.text()).contains("Authorization: Digest ******").doesNotContain("sample-digest-response");
+        assertThat(response.statusCode()).isEqualTo(200);
+        assertThat(response.method()).isEqualTo("REGISTER");
+        assertThat(response.callId()).isEqualTo(request.callId());
+        assertThat(p.flushStale(Instant.now().plusSeconds(5))).isEmpty();
+    }
+
+    @Test
+    void unindentedHeadersIgnoreOrdinaryLogsAndSupportCompactLength() {
+        SipTraceParser p = new SipTraceParser(8000);
+        List<SipTraceParser.Block> blocks = feed(p,
+                "recv 300 bytes from udp/[192.0.2.20]:5060 at 12:00:00.1:\n" + SEP,
+                "2026-10-26 21:39:55.000000 [DEBUG] sofia.c:7493 Channel entering state [ready]\n",
+                "REGISTER sip:192.0.2.10 SIP/2.0\n",
+                "Call-ID: unindented\nsofia.c:7493 Channel entering state [ready]\n",
+                "[DEBUG] switch_core_media.c:5524 Audio Codec Compare\n",
+                "CSeq: 1 REGISTER\nl: 0\n\n");
+        assertThat(blocks).hasSize(1);
+        assertThat(blocks.getFirst().incomplete()).isFalse();
+        assertThat(SipMessage.parse(blocks.getFirst(), false).text()).doesNotContain("Channel", "Codec");
+        assertThat(SipMessage.parse(blocks.getFirst(), false).callId()).isEqualTo("unindented");
+    }
+
+    @Test
+    void validatesUtf8BodyLengthWithNormalizedLineEndingsAndNoClosingSeparator() {
+        for (String body : List.of("你好", "v=0\r\ns=你好\r\n", "v=0\ns=你好\n", "v=0\r\ns=你好")) {
+            SipTraceParser p = new SipTraceParser(8000);
+            String loggedBody = body.replace("\r\n", "\n");
+            if (!loggedBody.endsWith("\n")) {
+                loggedBody += "\n";
+            }
+            assertThat(feed(p, bodyMessage(body.getBytes(StandardCharsets.UTF_8).length, loggedBody))).isEmpty();
+            List<SipTraceParser.Block> blocks = p.flushStale(Instant.now().plusSeconds(5));
+            assertThat(blocks).hasSize(1);
+            assertThat(blocks.getFirst().incomplete()).as(body).isFalse();
+            assertThat(SipMessage.parse(blocks.getFirst(), false).text()).contains("你好");
+        }
+    }
+
+    @Test
+    void waitsForBoundaryInsteadOfMistakingIntermediateBodyLineForCompletion() {
+        SipTraceParser p = new SipTraceParser(8000);
+        // 第一行 a 加 CRLF 恰好也是 3 字节，但完整正文实际是 a\nb。
+        assertThat(feed(p, bodyMessage(3, "a\n"))).isEmpty();
+        assertThat(feed(p, "b\n")).isEmpty();
+        List<SipTraceParser.Block> blocks = feed(p,
+                "send 100 bytes to udp/[192.0.2.20]:5060 at 12:00:00.2:\n");
+        assertThat(blocks).hasSize(1);
+        assertThat(blocks.getFirst().incomplete()).isFalse();
+        assertThat(blocks.getFirst().lines()).containsSubsequence("a", "b");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"separator", "next", "stale", "interrupt"})
+    void missingBodyRemainsIncompleteAtEveryBoundary(String boundary) {
+        SipTraceParser p = new SipTraceParser(8000);
+        assertThat(feed(p, bodyMessage(100, "short\n"))).isEmpty();
+        List<SipTraceParser.Block> blocks = switch (boundary) {
+            case "separator" -> feed(p, SEP);
+            case "next" -> feed(p, "send 100 bytes to udp/[192.0.2.20]:5060 at 12:00:00.2:\n");
+            case "stale" -> p.flushStale(Instant.now().plusSeconds(5));
+            default -> p.interrupt();
+        };
+        assertThat(blocks).hasSize(1);
+        assertThat(blocks.getFirst().incomplete()).isTrue();
+        assertThat(SipMessage.parse(blocks.getFirst(), false).callId()).isEqualTo("body-test");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"-1", "abc", "9223372036854775808", "0\nContent-Length: 1", "0\nl: 1"})
+    void invalidOrConflictingLengthIsNeverReportedAsComplete(String length) {
+        SipTraceParser p = new SipTraceParser(8000);
+        List<SipTraceParser.Block> blocks = feed(p,
+                "recv 100 bytes from udp/[192.0.2.20]:5060 at 12:00:00.1:\n" + SEP,
+                "OPTIONS sip:192.0.2.10 SIP/2.0\nCall-ID: invalid-length\nContent-Length: " + length + "\n\n", SEP);
+        assertThat(blocks).hasSize(1);
+        assertThat(blocks.getFirst().incomplete()).isTrue();
+    }
+
+    @Test
+    void missingStartLineOrHeaderTerminatorIsIncompleteEvenWithClosingSeparator() {
+        SipTraceParser p = new SipTraceParser(8000);
+        List<SipTraceParser.Block> missingStart = feed(p,
+                "recv 100 bytes from udp/[192.0.2.20]:5060 at 12:00:00.1:\n" + SEP,
+                "Call-ID: missing-start\nContent-Length: 0\n\n", SEP);
+        assertThat(missingStart).hasSize(1);
+        assertThat(missingStart.getFirst().incomplete()).isTrue();
+        List<SipTraceParser.Block> missingBlank = feed(p,
+                "recv 100 bytes from udp/[192.0.2.20]:5060 at 12:00:00.1:\n" + SEP,
+                "OPTIONS sip:192.0.2.10 SIP/2.0\nCall-ID: missing-blank\nContent-Length: 0\n", SEP);
+        assertThat(missingBlank).hasSize(1);
+        assertThat(missingBlank.getFirst().incomplete()).isTrue();
+    }
+
+    @Test
+    void noLengthOrUnfinishedLineCannotUseTimeoutAsProofOfCompletion() {
+        SipTraceParser p = new SipTraceParser(8000);
+        feed(p, "recv 100 bytes from udp/[192.0.2.20]:5060 at 12:00:00.1:\n" + SEP,
+                "OPTIONS sip:192.0.2.10 SIP/2.0\nCall-ID: no-length\n\n");
+        assertThat(p.flushStale(Instant.now().plusSeconds(5)).getFirst().incomplete()).isTrue();
+        feed(p, bodyMessage(3, "a\n"), "unfinished body line");
+        assertThat(p.flushStale(Instant.now().plusSeconds(5)).getFirst().incomplete()).isTrue();
+    }
+
+    @Test
+    void boundsUnindentedBodyWhileStillCheckingItsFullLength() {
+        SipTraceParser p = new SipTraceParser(100);
+        feed(p, bodyMessage(1000, "a".repeat(1000) + "\n"));
+        SipTraceParser.Block block = p.flushStale(Instant.now().plusSeconds(5)).getFirst();
+        assertThat(block.truncated()).isTrue();
+        assertThat(block.incomplete()).isFalse();
+        assertThat(String.join("\n", block.lines()).length()).isLessThanOrEqualTo(100);
+    }
+
+    private static String bodyMessage(int length, String loggedBody) {
+        return "recv 300 bytes from udp/[192.0.2.20]:5060 at 12:00:00.1:\n" + SEP
+                + "MESSAGE sip:192.0.2.10 SIP/2.0\nCall-ID: body-test\nCSeq: 1 MESSAGE\n"
+                + "Content-Length: " + length + "\n\n" + loggedBody;
     }
 }

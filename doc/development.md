@@ -67,10 +67,10 @@ Flyway 负责建表及增量迁移。切换数据源不会搬迁 H2 中的数据
 | 终端目标与拨号 | `ContactTargetTest`、`DialCommandsTest` | Contact 解析、参数约束和命令构造 |
 | HTTP / WS / 核心流程 | [ConsoleIntegrationTest](../src/test/java/io/github/xxd763795151/fsconsole/ConsoleIntegrationTest.java) | 随机 Web 端口 + 临时 H2 + 模拟 FreeSWITCH 下的权限、节点、通话、bgapi、日志、趋势及终端测试 |
 | V1.5 端到端 | [OpsIntegrationTest](../src/test/java/io/github/xxd763795151/fsconsole/OpsIntegrationTest.java) | 同上环境（独立的模拟 FreeSWITCH，业务时钟可拨动）：能力三态、运行态控制的 428 / 403 / 跨 Profile 网关、原始命令不能绕过、模块保护、注册诊断与清理、模板不能放宽权限、批量任务幂等 / 取消 / 重启不重放、健康检查、通话追踪与诊断、网关诊断、SIP Trace 引用计数 / 仅捕获 / 租约到期 / 重启与重连补发、告警触发 / 确认 / 恢复 / 冷却重开 / 维护窗口、数据保留 |
-| V1.5 单元 | `CommandAuthorizerTest`、`CapabilityServiceTest`、`NodeRuntimeCacheTest`、`TemplateRendererTest`、`ChannelTraceSessionTest`、`SipTraceParserTest`、`SipTraceCaptureTest`、`AlarmTrackTest`、`AlarmConditionsTest` | 模块保护、能力判定、网关事件映射、模板校验、追踪匹配与跟随上限、siptrace 逐行 / 整块 / 交错 / 紧凑头 / IPv6 / 脱敏解析、Profile 推断、告警状态机与条件 |
+| V1.5 单元 | `CommandAuthorizerTest`、`CapabilityServiceTest`、`NodeRuntimeCacheTest`、`TemplateRendererTest`、`ChannelTraceSessionTest`、`SipTraceParserTest`、`SipTraceCaptureTest`、`AlarmTrackTest`、`AlarmConditionsTest` | 模块保护、能力判定、网关事件映射、模板校验、追踪匹配与跟随上限、siptrace 逐行 / 整块 / 无缩进 / 无尾分隔行 / 交错 / 紧凑头 / IPv6 / UTF-8 正文长度 / 脱敏解析、Profile 推断、告警状态机与条件 |
 | 前端 | `npm run build` | TypeScript 检查及生产打包；不等于浏览器交互验收 |
 
-模拟 FreeSWITCH 在 `src/test/java/.../sim/SimulatedFreeSwitch.java`，可用于隔离环境演示和自动化测试。它按命令顺序回复（模拟慢命令时后续回复不会越过之前的回复，与真实 FreeSWITCH 一致），siptrace 开启时按 sofia-sip 的逐行格式向 DEBUG 日志连接输出报文。它不能证明真实呼叫质量、FreeSWITCH 最低兼容版本或生产容量。
+模拟 FreeSWITCH 在 `src/test/java/.../sim/SimulatedFreeSwitch.java`，可用于隔离环境演示和自动化测试。它按命令顺序回复（模拟慢命令时后续回复不会越过之前的回复，与真实 FreeSWITCH 一致），siptrace 开启时交替输出带缩进与尾分隔行的 DEBUG 分片日志，以及无缩进、无尾分隔行的 CONSOLE 整块日志，验证同一 DEBUG 订阅连接对两种格式的解析。另有[根据用户提供的真实日志整理并匿名化的 REGISTER 样本](../src/test/resources/trace/siptrace-console-register.txt)，覆盖请求 / 响应、任意位置分片、Call-ID 和认证信息脱敏；样本回放不等于真实节点联调。核心日志级别模拟对齐 1.10.12 源码：无参数的 `fsctl loglevel` 会设置 `DISABLE(-1)`；HTTP / WS 与 SIP Trace 回归检查自动订阅 / 状态查询不会下发该命令、不会改变节点核心级别，手工执行仍要求状态变更确认。它不能证明真实呼叫质量、FreeSWITCH 最低兼容版本或生产容量。
 
 代码变更按影响范围运行对应检查并记录结果；纯文档变更核对链接、代码依据和格式。上表列出验证入口，不能代替某次变更的实际执行记录。
 

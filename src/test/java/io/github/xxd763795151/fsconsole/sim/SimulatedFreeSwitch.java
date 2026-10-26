@@ -299,8 +299,7 @@ public final class SimulatedFreeSwitch implements AutoCloseable {
                 yield "+OK\n";
             }
             case "fsctl" -> t.length > 1 && "last_sps".equals(t[1]) ? "+OK last sps: 1"
-                    : t.length == 2 && "loglevel".equals(t[1]) ? "+OK log level: " + LEVEL_NAMES[Math.max(0, Math.min(7, coreLogLevel))]
-                    + " [" + coreLogLevel + "]" : "+OK";
+                    : t.length >= 2 && "loglevel".equals(t[1]) ? setCoreLogLevel(t) : "+OK";
             case "module_exists" -> t.length > 1 && t[1].equals("mod_sofia") ? "true" : "false";
             default -> "-ERR " + cmd + " Command not found!";
         };
@@ -878,16 +877,41 @@ public final class SimulatedFreeSwitch implements AutoCloseable {
         return new ArrayList<>(logLevels.values());
     }
 
-    /** 核心日志级别（fsctl loglevel），低于 DEBUG(7) 时不产生 siptrace 输出。 */
+    /** 核心日志级别，低于 DEBUG(7) 时不产生 siptrace 输出。 */
     private volatile int coreLogLevel = 7;
+
+    public int coreLogLevel() {
+        return coreLogLevel;
+    }
 
     public void coreLogLevel(int level) {
         this.coreLogLevel = level;
     }
 
+    /** 对齐 FreeSWITCH 1.10.12：无参数的 fsctl loglevel 会设置 DISABLE(-1)，并非查询。 */
+    private String setCoreLogLevel(String[] tokens) {
+        int level = -1;
+        if (tokens.length > 2) {
+            if ("disable".equalsIgnoreCase(tokens[2])) {
+                level = -1;
+            } else {
+                level = java.util.stream.IntStream.range(0, LEVEL_NAMES.length)
+                        .filter(i -> LEVEL_NAMES[i].equalsIgnoreCase(tokens[2])).findFirst().orElse(-2);
+                if (level == -2) {
+                    if (!tokens[2].matches("[0-7]")) {
+                        return "-ERR syntax error, log level not set!\n";
+                    }
+                    level = Integer.parseInt(tokens[2]);
+                }
+            }
+        }
+        coreLogLevel = level;
+        return "+OK log level: " + (level == -1 ? "DISABLE" : LEVEL_NAMES[level]) + " [" + level + "]\n";
+    }
+
     /**
-     * siptrace 开启时，每 0.5 秒为每个开启的 Profile 向 DEBUG 级别的日志连接发送一对 SIP 请求 / 响应。
-     * 与 sofia-sip tport_log_msg 一致：头行、分隔行各一个日志事件，消息每行的内容与换行分开发送（CLEAN 日志通道）。
+     * siptrace 开启时，每 0.5 秒为每个开启的 Profile 发送一对 SIP 请求 / 响应。
+     * 交替模拟带缩进与尾分隔行的 DEBUG 分片日志，以及无缩进、无尾分隔行的 CONSOLE 整块日志。
      */
     private void emitSipTrace() {
         if (siptraceProfiles.isEmpty() || coreLogLevel < 7) {
@@ -895,6 +919,8 @@ public final class SimulatedFreeSwitch implements AutoCloseable {
         }
         for (String profile : List.copyOf(siptraceProfiles)) {
             int n = traceSeq.incrementAndGet();
+            boolean console = n % 2 == 0;
+            int level = console ? 0 : 7;
             String time = java.time.LocalTime.now().toString();
             boolean internal = "internal".equals(profile);
             String remote = internal ? "192.168.1.20" : "10.0.0.1";
@@ -913,26 +939,31 @@ public final class SimulatedFreeSwitch implements AutoCloseable {
             List<String> response = List.of("SIP/2.0 200 OK", request.get(1), request.get(2), request.get(3) + ";tag=s" + n,
                     request.get(4), request.get(5), "Content-Length: 0", "");
             List<String> events = new ArrayList<>();
-            addTrace(events, "recv", remote, time, request);
-            addTrace(events, "send", remote, time, response);
+            addTrace(events, "recv", remote, time, request, console);
+            addTrace(events, "send", remote, time, response, console);
             for (FakePeer p : logPeers) {
-                if (!p.isOpen() || logLevels.getOrDefault(p, 7) < 7) {
+                if (!p.isOpen() || logLevels.getOrDefault(p, 7) < level) {
                     continue;
                 }
                 for (String text : events) {
                     int len = text.getBytes(StandardCharsets.UTF_8).length;
-                    p.send("Content-Type: log/data\nContent-Length: " + len + "\nLog-Level: 7\nText-Channel: 1\n"
+                    p.send("Content-Type: log/data\nContent-Length: " + len + "\nLog-Level: " + level + "\nText-Channel: 1\n"
                             + "Log-File: sofia.c\nLog-Func: logger\nLog-Line: 0\nUser-Data: \n\n" + text);
                 }
             }
         }
     }
 
-    private static void addTrace(List<String> events, String dir, String remote, String time, List<String> lines) {
+    private static void addTrace(List<String> events, String dir, String remote, String time, List<String> lines, boolean console) {
         String sep = "   ------------------------------------------------------------------------\n";
         int bytes = String.join("\r\n", lines).length();
-        events.add(dir + " " + bytes + " bytes " + ("recv".equals(dir) ? "from" : "to") + " udp/[" + remote + "]:5060 at "
-                + time + ":\n");
+        String header = dir + " " + bytes + " bytes " + ("recv".equals(dir) ? "from" : "to") + " udp/[" + remote + "]:5060 at "
+                + time + ":\n";
+        if (console) {
+            events.add(header + sep.stripLeading() + String.join("\n", lines) + "\n");
+            return;
+        }
+        events.add(header);
         events.add(sep);
         for (String l : lines) {
             events.add("   " + l);
