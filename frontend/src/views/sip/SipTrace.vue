@@ -103,19 +103,26 @@
         </template>
         <template v-if="current">
           <div class="toolbar" style="margin-bottom: 8px">
-            <el-input v-model="filter.callId" placeholder="Call-ID" clearable class="mono" style="width: 260px" @change="resetMessages" />
-            <el-input v-model="filter.keyword" placeholder="关键字（号码、方法、头字段…）" clearable prefix-icon="Search" style="width: 240px" @change="resetMessages" />
+            <el-input v-model="filter.callId" placeholder="Call-ID" clearable class="mono" style="width: 260px" @change="applyFilters" @keyup.enter="applyFilters" />
+            <el-input v-model="filter.keyword" placeholder="关键字（号码、方法、头字段…）" clearable prefix-icon="Search" style="width: 240px" @change="applyFilters" @keyup.enter="applyFilters" />
             <span class="muted">已捕获 {{ current.capturedCount }} 条{{ current.droppedCount ? `，丢弃 ${current.droppedCount}` : '' }}；显示 {{ messages.length }} 条</span>
           </div>
-          <el-alert v-if="!current.live" type="info" :closable="false" style="margin-bottom: 8px"
-                    title="该会话的消息已从平台内存中释放（会话结束后只保留一段时间），只保留会话记录" />
-          <el-alert v-if="current.incomplete || evicted" type="warning" :closable="false" style="margin-bottom: 8px"
-                    :title="`捕获结果不完整${evicted ? '：超过缓冲上限，早期消息已被淘汰' : ''}`" :description="current.notes.join('；')" />
-          <el-alert v-else-if="current.notes.length" type="info" :closable="false" :title="current.notes.join('；')" style="margin-bottom: 8px" />
+          <SipTraceNotices :session="current" :evicted="evicted" :limited="messages.length >= MAX_MESSAGES"
+                           :max-messages="MAX_MESSAGES" :loading-more="hasMoreMessages" />
           <el-tabs v-model="tab" @tab-change="onTab">
             <el-tab-pane label="消息" name="messages">
-              <SipMessageList :messages="messages" :empty-text="current.active ? '等待 SIP 消息…' : '该会话没有捕获到消息'" @call="byCall" />
-              <div v-if="messages.length >= MAX_MESSAGES" class="muted" style="margin-top: 6px">页面最多显示最近 {{ MAX_MESSAGES }} 条，更早的请使用 Call-ID / 关键字过滤或导出。</div>
+              <div class="toolbar message-view-toolbar">
+                <el-radio-group v-model="messageView" size="small" aria-label="消息展示方式">
+                  <el-radio-button value="table">表格</el-radio-button>
+                  <el-radio-button value="flow">时序图</el-radio-button>
+                </el-radio-group>
+                <div class="spacer" />
+                <el-button v-if="messageView === 'flow'" size="small" icon="FullScreen" @click="flowFullscreen = true">全屏放大</el-button>
+              </div>
+              <SipMessageList v-if="messageView === 'table'" :messages="messages" :empty-text="messageEmptyText" @call="byCall" />
+              <SipMessageFlow v-if="messageView === 'flow' && !flowFullscreen" v-model:selected-seq="selectedSeq"
+                              :messages="messages" :peers="flowPeers" :call-id="appliedFilter.callId" :keyword="appliedFilter.keyword"
+                              :node-name="current.nodeName" :empty-text="messageEmptyText" />
             </el-tab-pane>
             <el-tab-pane label="按 Call-ID" name="calls">
               <el-table :data="calls" size="small" border max-height="calc(100vh - 380px)">
@@ -141,10 +148,19 @@
       </el-card>
     </el-col>
   </el-row>
+  <el-dialog v-model="flowFullscreen" title="SIP 信令时序图" fullscreen destroy-on-close class="sip-flow-dialog">
+    <template v-if="current && flowFullscreen">
+      <SipTraceNotices :session="current" :evicted="evicted" :limited="messages.length >= MAX_MESSAGES"
+                       :max-messages="MAX_MESSAGES" :loading-more="hasMoreMessages" />
+      <SipMessageFlow v-model:selected-seq="selectedSeq" :messages="messages" :peers="flowPeers"
+                      :call-id="appliedFilter.callId" :keyword="appliedFilter.keyword" :node-name="current.nodeName"
+                      :empty-text="messageEmptyText" fullscreen />
+    </template>
+  </el-dialog>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { api } from '@/api/http'
@@ -153,6 +169,9 @@ import { useScopeStore } from '@/stores/scope'
 import { download, fmtTime, newRequestId, sipSummary, sipTraceOffMeta } from '@/utils/format'
 import type { PageResult, SipCallSummary, SipMessage, SipMessagePage, SipTraceNodeStatus, SipTraceSession } from '@/api/types'
 import SipMessageList from '@/components/SipMessageList.vue'
+import SipMessageFlow from '@/components/SipMessageFlow.vue'
+import SipTraceNotices from '@/components/SipTraceNotices.vue'
+import { updateSipFlowPeers, type SipFlowPeer } from '@/utils/sipTrace'
 
 const MAX_MESSAGES = 2000
 const RENEW_MS = 60_000
@@ -174,13 +193,38 @@ const messages = ref<SipMessage[]>([])
 const calls = ref<SipCallSummary[]>([])
 const evicted = ref(false)
 const filter = reactive({ callId: '', keyword: '' })
+// Inputs are committed on change; polling must never mix uncommitted edits with the current cursor.
+const appliedFilter = reactive({ callId: '', keyword: '' })
 const tab = ref('messages')
+const messageView = ref<'table' | 'flow'>('table')
+const flowFullscreen = ref(false)
+const selectedSeq = ref<number | null>(null)
+const flowPeers = ref<SipFlowPeer[]>([])
+const hasMoreMessages = ref(false)
+let selectionInitialized = false
+let queryVersion = 0
+let pollInFlight = false
+let callsRequest = 0
+let disposed = false
 let nextSeq = 0
 let pollTimer: number | undefined
 let listTimer: number | undefined
 let renewTimer: number | undefined
 
 const current = computed(() => sessionState.value)
+const messageEmptyText = computed(() => appliedFilter.callId || appliedFilter.keyword
+  ? (current.value?.active ? '等待匹配的 SIP 消息…' : '没有匹配的 SIP 消息')
+  : (current.value?.active ? '等待 SIP 消息…' : '该会话没有捕获到消息'))
+
+watch(messages, list => {
+  flowPeers.value = updateSipFlowPeers(flowPeers.value, list)
+  if (!selectionInitialized && list.length) {
+    selectedSeq.value = list[0].seq
+    selectionInitialized = true
+  } else if (selectedSeq.value != null && !list.some(message => message.seq === selectedSeq.value)) {
+    selectedSeq.value = null
+  }
+})
 
 function statusLabel(s: SipTraceSession) {
   return s.active ? '进行中' : s.status === 'FAILED' ? '开启失败' : '已结束'
@@ -221,10 +265,21 @@ function select(id: number) {
   resetMessages()
 }
 
+function applyFilters() {
+  if (filter.callId.trim() !== appliedFilter.callId || filter.keyword.trim() !== appliedFilter.keyword) resetMessages()
+}
+
 function resetMessages() {
+  queryVersion++
+  appliedFilter.callId = filter.callId.trim()
+  appliedFilter.keyword = filter.keyword.trim()
   messages.value = []
   calls.value = []
   evicted.value = false
+  hasMoreMessages.value = false
+  selectedSeq.value = null
+  flowPeers.value = []
+  selectionInitialized = false
   nextSeq = 0
   poll()
   if (tab.value === 'calls') loadCalls()
@@ -232,25 +287,41 @@ function resetMessages() {
 
 async function poll() {
   const id = selectedId.value
-  if (id == null) return
-  const page = await api.get<SipMessagePage>(`/sip-trace/sessions/${id}/messages`, {
-    afterSeq: nextSeq, limit: 500, callId: filter.callId.trim(), keyword: filter.keyword.trim()
-  }, true).catch(() => null)
-  if (!page || id !== selectedId.value) return
-  sessionState.value = page.session
-  if (nextSeq === 0) evicted.value = page.evictedBefore
-  if (page.messages.length) {
-    const merged = [...messages.value, ...page.messages]
-    messages.value = merged.length > MAX_MESSAGES ? merged.slice(merged.length - MAX_MESSAGES) : merged
+  if (id == null || pollInFlight || disposed) return
+  const version = queryVersion
+  const afterSeq = nextSeq
+  pollInFlight = true
+  try {
+    const page = await api.get<SipMessagePage>(`/sip-trace/sessions/${id}/messages`, {
+      afterSeq, limit: 500, callId: appliedFilter.callId, keyword: appliedFilter.keyword
+    }, true).catch(() => null)
+    if (!page || disposed || version !== queryVersion || id !== selectedId.value) return
+    sessionState.value = page.session
+    evicted.value ||= page.evictedBefore
+    if (page.messages.length) {
+      const bySeq = new Map(messages.value.map(message => [message.seq, message]))
+      for (const message of page.messages) bySeq.set(message.seq, message)
+      const merged = [...bySeq.values()].sort((a, b) => a.seq - b.seq)
+      messages.value = merged.length > MAX_MESSAGES ? merged.slice(-MAX_MESSAGES) : merged
+    }
+    nextSeq = page.nextSeq
+    hasMoreMessages.value = page.messages.length === 500 && page.nextSeq > afterSeq
+    const idx = sessions.value.findIndex(s => s.id === id)
+    if (idx >= 0) sessions.value[idx] = page.session
+  } finally {
+    pollInFlight = false
+    // A reset during this request must run after it finishes, even for an ended session.
+    if (!disposed && version !== queryVersion) void poll()
   }
-  nextSeq = page.nextSeq
-  const idx = sessions.value.findIndex(s => s.id === id)
-  if (idx >= 0) sessions.value[idx] = page.session
 }
 
 async function loadCalls() {
-  if (selectedId.value == null) return
-  calls.value = await api.get<SipCallSummary[]>(`/sip-trace/sessions/${selectedId.value}/calls`, undefined, true).catch(() => [])
+  const id = selectedId.value
+  if (id == null) return
+  const version = queryVersion
+  const request = ++callsRequest
+  const result = await api.get<SipCallSummary[]>(`/sip-trace/sessions/${id}/calls`, undefined, true).catch(() => [])
+  if (!disposed && id === selectedId.value && version === queryVersion && request === callsRequest) calls.value = result
 }
 
 function onTab(name: string | number) {
@@ -300,18 +371,21 @@ function exportText() {
 
 onMounted(async () => {
   await scope.refresh()
+  if (disposed) return
   if (!form.nodeId) form.nodeId = scope.scopedNodes.find(n => n.runtime.online)?.node.id ?? null
   await Promise.all([loadStatus(), loadSessions()])
+  if (disposed) return
   const active = sessions.value.find(s => s.active && s.userId === auth.me?.id)
   if (active) select(active.id)
   pollTimer = window.setInterval(() => {
-    if (sessionState.value?.active) poll()
+    if (sessionState.value?.active || hasMoreMessages.value) poll()
   }, 1500)
   listTimer = window.setInterval(loadSessions, 10_000)
   renewTimer = window.setInterval(renew, RENEW_MS)
 })
 
 onUnmounted(() => {
+  disposed = true
   window.clearInterval(pollTimer)
   window.clearInterval(listTimer)
   window.clearInterval(renewTimer)
@@ -325,4 +399,12 @@ onUnmounted(() => {
 .session:hover { background: #f5f7fa; }
 .session.selected { border-color: #409eff; background: #ecf5ff; }
 .ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 220px; }
+.message-view-toolbar { margin-bottom: 10px; }
+</style>
+
+<style>
+.sip-flow-dialog.el-dialog { display: flex; flex-direction: column; }
+.sip-flow-dialog .el-dialog__body { display: flex; flex: 1; flex-direction: column; min-height: 0; overflow: auto; }
+.sip-flow-dialog .trace-notices { flex-shrink: 0; }
+.sip-flow-dialog .sip-flow { flex: 1; min-height: 0; }
 </style>
