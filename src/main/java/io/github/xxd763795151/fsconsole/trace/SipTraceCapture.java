@@ -16,13 +16,15 @@ import java.util.function.Predicate;
 
 /**
  * 单节点的 SIP Trace 捕获：一条 DEBUG 级别日志连接（节点上所有 SIP Trace 会话共享），
- * 解析 siptrace 输出、令牌桶限速（超限丢弃并计数）、有界环形缓冲（超出淘汰最早的消息）。
+ * 只解析 siptrace 所在日志通道的输出、令牌桶限速（超限丢弃并计数）、有界环形缓冲（超出淘汰最早的消息）。
  * 只保存在内存。字段由 synchronized(this) 保护；日志回调在 ESL 单一有序通道上调用。
  */
 final class SipTraceCapture {
 
     /** Call-ID → Profile 的推断缓存上限。 */
     private static final int MAX_CALL_IDS = 5000;
+    /** mod_sofia 以 SWITCH_CHANNEL_LOG_CLEAN 写出 siptrace（ESL Text-Channel 1，正文不带日志前缀）。 */
+    private static final String TRACE_CHANNEL = "1";
 
     interface Listener {
         /** 新消息入缓冲（日志线程，不得阻塞）。 */
@@ -160,8 +162,23 @@ final class SipTraceCapture {
 
     // ------------------------------------------------------------------ ESL callbacks
 
-    private void onLine(LogLine line) {
-        accept(line.text());
+    /** 处理一个 ESL 日志事件：只解析 siptrace 所在通道，其他通道的日志整条忽略。 */
+    void onLine(LogLine line) {
+        if (traceChannel(line.textChannel())) {
+            accept(line.text());
+        }
+    }
+
+    /**
+     * 会话 / 普通日志（如 DEBUG 级别的 Remote SDP）只有首行带日志前缀，续行按行无法与报文正文区分，
+     * 也可能插在分片输出的一行中间，因此按事件的 Text-Channel 整条排除。缺少或无法识别通道时退回按行过滤。
+     */
+    static boolean traceChannel(String textChannel) {
+        if (textChannel == null) {
+            return true;
+        }
+        String c = textChannel.trim();
+        return TRACE_CHANNEL.equals(c) || !c.matches("\\d+");
     }
 
     /** 处理一条日志文本（测试可直接调用）。 */

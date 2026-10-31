@@ -67,10 +67,10 @@ Flyway 负责建表及增量迁移。切换数据源不会搬迁 H2 中的数据
 | 终端目标与拨号 | `ContactTargetTest`、`DialCommandsTest` | Contact 解析、参数约束和命令构造 |
 | HTTP / WS / 核心流程 | [ConsoleIntegrationTest](../src/test/java/io/github/xxd763795151/fsconsole/ConsoleIntegrationTest.java) | 随机 Web 端口 + 临时 H2 + 模拟 FreeSWITCH 下的权限、节点、通话、bgapi、日志、趋势及终端测试 |
 | V1.5 端到端 | [OpsIntegrationTest](../src/test/java/io/github/xxd763795151/fsconsole/OpsIntegrationTest.java) | 同上环境（独立的模拟 FreeSWITCH，业务时钟可拨动）：能力三态、运行态控制的 428 / 403 / 跨 Profile 网关、原始命令不能绕过、模块保护、注册诊断与清理、模板不能放宽权限、批量任务幂等 / 取消 / 重启不重放、健康检查、通话追踪与诊断、网关诊断、SIP Trace 引用计数 / 仅捕获 / 租约到期 / 重启与重连补发、告警触发 / 确认 / 恢复 / 冷却重开 / 维护窗口、数据保留 |
-| V1.5 单元 | `CommandAuthorizerTest`、`CapabilityServiceTest`、`NodeRuntimeCacheTest`、`TemplateRendererTest`、`ChannelTraceSessionTest`、`SipTraceParserTest`、`SipTraceCaptureTest`、`AlarmTrackTest`、`AlarmConditionsTest` | 模块保护、能力判定、网关事件映射、模板校验、追踪匹配与跟随上限、siptrace 逐行 / 整块 / 无缩进 / 无尾分隔行 / 交错 / 紧凑头 / IPv6 / UTF-8 正文长度 / 脱敏解析、Profile 推断、告警状态机与条件 |
+| V1.5 单元 | `CommandAuthorizerTest`、`CapabilityServiceTest`、`NodeRuntimeCacheTest`、`TemplateRendererTest`、`ChannelTraceSessionTest`、`SipTraceParserTest`、`SipTraceCaptureTest`、`AlarmTrackTest`、`AlarmConditionsTest` | 模块保护、能力判定、网关事件映射、模板校验、追踪匹配与跟随上限、siptrace 逐行 / 整块 / 无缩进 / 无尾分隔行 / 交错 / 紧凑头 / IPv6 / UTF-8 正文长度 / 脱敏解析、按日志通道排除会话日志（Remote SDP）、Profile 推断、告警状态机与条件 |
 | 前端 | `npm run build` | TypeScript 检查及生产打包；不等于浏览器交互验收 |
 
-模拟 FreeSWITCH 在 `src/test/java/.../sim/SimulatedFreeSwitch.java`，可用于隔离环境演示和自动化测试。它按命令顺序回复（模拟慢命令时后续回复不会越过之前的回复，与真实 FreeSWITCH 一致），siptrace 开启时交替输出带缩进与尾分隔行的 DEBUG 分片日志，以及无缩进、无尾分隔行的 CONSOLE 整块日志，验证同一 DEBUG 订阅连接对两种格式的解析。另有[根据用户提供的真实日志整理并匿名化的 REGISTER 样本](../src/test/resources/trace/siptrace-console-register.txt)，覆盖请求 / 响应、任意位置分片、Call-ID 和认证信息脱敏；样本回放不等于真实节点联调。核心日志级别模拟对齐 1.10.12 源码：无参数的 `fsctl loglevel` 会设置 `DISABLE(-1)`；HTTP / WS 与 SIP Trace 回归检查自动订阅 / 状态查询不会下发该命令、不会改变节点核心级别，手工执行仍要求状态变更确认。它不能证明真实呼叫质量、FreeSWITCH 最低兼容版本或生产容量。
+模拟 FreeSWITCH 在 `src/test/java/.../sim/SimulatedFreeSwitch.java`，可用于隔离环境演示和自动化测试。它按命令顺序回复（模拟慢命令时后续回复不会越过之前的回复，与真实 FreeSWITCH 一致），siptrace 开启时交替输出带缩进与尾分隔行的 DEBUG 分片日志，以及无缩进、无尾分隔行的 CONSOLE 整块日志（`Text-Channel: 1`），并在报文中间插入会话通道的多行 `Remote SDP` 日志（`Text-Channel: 3`，分片输出时插在一行的内容与换行之间），验证同一 DEBUG 订阅连接对两种格式的解析且不混入其他日志。另有[根据用户提供的真实日志整理并匿名化的 REGISTER 样本](../src/test/resources/trace/siptrace-console-register.txt)，覆盖请求 / 响应、任意位置分片、Call-ID 和认证信息脱敏；样本回放不等于真实节点联调。核心日志级别模拟对齐 1.10.12 源码：无参数的 `fsctl loglevel` 会设置 `DISABLE(-1)`；HTTP / WS 与 SIP Trace 回归检查自动订阅 / 状态查询不会下发该命令、不会改变节点核心级别，手工执行仍要求状态变更确认。它不能证明真实呼叫质量、FreeSWITCH 最低兼容版本或生产容量。
 
 代码变更按影响范围运行对应检查并记录结果；纯文档变更核对链接、代码依据和格式。上表列出验证入口，不能代替某次变更的实际执行记录。
 
@@ -82,5 +82,5 @@ Flyway 负责建表及增量迁移。切换数据源不会搬迁 H2 中的数据
 - 分 10 / 30 / 50 节点，以及单节点 100 / 1,000 / 5,000 Channel 进行压测；记录硬件、数据库、采集周期、用户并发和响应大小。普通配置/缓存接口先以 p95 ≤ 1 秒为目标，同时测接入前后的实际呼叫影响。
 - 先完成 1 小时稳态和 24 小时持续运行，再注入断线、认证错误、慢查询、数据库不可用、日志过载等故障，观察队列、丢弃量、内存、恢复和审计回退。
 - 在目标 MySQL 版本补做迁移、索引、分页、事务、清理和重启回归。采用 MySQL 前后都保持单实例；多实例需另行设计连接归属、Session、幂等和采集去重。
-- V1.5 需在真实 FreeSWITCH 上核对的行为：siptrace 在 ESL 日志中的分片方式与 `sofia tracelevel` 默认级别、`fsctl loglevel` 对 siptrace 输出的影响、网关事件 `Ping-Status` 取值、`startgw` 是否可用（当前未提供界面入口）、B 腿 `Channel-Call-UUID` 是否继承 A 腿、ESL `filter` 对号码值的匹配语义、`load` / `unload` / `reload` 的输出与耗时、`flush_inbound_reg` 对含 `@` 的 Call-ID 的处理。
+- V1.5 需在真实 FreeSWITCH 上核对的行为：siptrace 在 ESL 日志中的分片方式、`Text-Channel` 取值（当前按 1 识别）与 `sofia tracelevel` 默认级别、`fsctl loglevel` 对 siptrace 输出的影响、网关事件 `Ping-Status` 取值、`startgw` 是否可用（当前未提供界面入口）、B 腿 `Channel-Call-UUID` 是否继承 A 腿、ESL `filter` 对号码值的匹配语义、`load` / `unload` / `reload` 的输出与耗时、`flush_inbound_reg` 对含 `@` 的 Call-ID 的处理。
 - 评估开启 SIP Trace（DEBUG 日志连接）与通话追踪对节点 CPU、日志输出和网络的实际影响，再确认 `sipTrace.*`、`channelTrace.*` 上限是否合适。

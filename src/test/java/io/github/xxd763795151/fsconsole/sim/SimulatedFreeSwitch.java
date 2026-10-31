@@ -941,17 +941,31 @@ public final class SimulatedFreeSwitch implements AutoCloseable {
             List<String> events = new ArrayList<>();
             addTrace(events, "recv", remote, time, request, console);
             addTrace(events, "send", remote, time, response, console);
+            // 同一 DEBUG 连接还会收到会话日志：多行日志只有首行带前缀（如 Remote SDP），
+            // 分片输出时还可能插在报文一行的内容与换行之间。
+            int sessionAt = java.util.stream.IntStream.range(0, events.size())
+                    .filter(i -> events.get(i).contains(callId)).findFirst().orElse(0);
+            String sessionLog = java.time.LocalDate.now() + " " + time + " [DEBUG] sofia.c:7552 Remote SDP:\nv=0\n"
+                    + "o=- 1 2 IN IP4 " + remote + "\ns=-\nc=IN IP4 " + remote + "\nt=0 0\nm=audio 4000 RTP/AVP 0\n\n";
             for (FakePeer p : logPeers) {
-                if (!p.isOpen() || logLevels.getOrDefault(p, 7) < level) {
+                int peerLevel = logLevels.getOrDefault(p, 7);
+                if (!p.isOpen() || peerLevel < level) {
                     continue;
                 }
-                for (String text : events) {
-                    int len = text.getBytes(StandardCharsets.UTF_8).length;
-                    p.send("Content-Type: log/data\nContent-Length: " + len + "\nLog-Level: " + level + "\nText-Channel: 1\n"
-                            + "Log-File: sofia.c\nLog-Func: logger\nLog-Line: 0\nUser-Data: \n\n" + text);
+                for (int i = 0; i < events.size(); i++) {
+                    sendLog(p, level, 1, "logger", events.get(i));
+                    if (i == sessionAt && peerLevel >= 7) {
+                        sendLog(p, 7, 3, "sofia_handle_sip_i_state", sessionLog);
+                    }
                 }
             }
         }
+    }
+
+    private static void sendLog(FakePeer p, int level, int channel, String func, String text) {
+        int len = text.getBytes(StandardCharsets.UTF_8).length;
+        p.send("Content-Type: log/data\nContent-Length: " + len + "\nLog-Level: " + level + "\nText-Channel: " + channel
+                + "\nLog-File: sofia.c\nLog-Func: " + func + "\nLog-Line: 0\nUser-Data: \n\n" + text);
     }
 
     private static void addTrace(List<String> events, String dir, String remote, String time, List<String> lines, boolean console) {

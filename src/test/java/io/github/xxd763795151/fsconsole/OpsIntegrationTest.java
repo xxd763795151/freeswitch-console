@@ -674,10 +674,12 @@ class OpsIntegrationTest extends ItSupport {
             }
         }, Duration.ofSeconds(10));
         JsonNode page = sipMessages(ops, id1, "");
-        // 模拟器交替输出 DEBUG 分片和 CONSOLE 整块，两种格式都应收齐并解析。
+        // 模拟器交替输出 DEBUG 分片和 CONSOLE 整块，两种格式都应收齐并解析；
+        // 插在报文中间的会话日志（Remote SDP）不能混进报文。
         for (JsonNode message : page.path("messages")) {
             assertThat(message.path("method").asString()).isEqualTo("REGISTER");
-            assertThat(message.path("callId").asString()).startsWith("sim-trace-");
+            assertThat(message.path("callId").asString()).matches("sim-trace-\\d+@[0-9.]+");
+            assertThat(message.path("text").asString()).doesNotContain("Remote SDP").doesNotContain("m=audio");
             assertThat(message.path("incomplete").asBoolean()).isFalse();
         }
         JsonNode m0 = page.path("messages").get(0);
