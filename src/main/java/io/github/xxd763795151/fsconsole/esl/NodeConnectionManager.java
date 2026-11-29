@@ -299,6 +299,58 @@ public class NodeConnectionManager implements NodeSession.Callbacks, EslTranspor
         return new ChannelEventConnection(nodeId, client, connected);
     }
 
+    /**
+     * 打开通话追踪事件连接（带哨兵过滤）。调用方负责登记过滤条件并在不需要时关闭。
+     *
+     * @param onEvent   事件回调（ESL worker 线程，顺序调用，不得阻塞）
+     * @param onDropped 积压丢弃事件时回调
+     * @param onReady   连接就绪状态变化回调（断开期间的事件会丢失）
+     */
+    public TraceEventConnection openTraceEvents(long nodeId, Consumer<EslEvent> onEvent, Runnable onDropped,
+                                                Consumer<Boolean> onReady) {
+        NodeInfo node = directory.find(nodeId).orElseThrow(() -> BizException.notFound("节点不存在"));
+        if (!node.enabled()) {
+            throw BizException.badRequest("节点已禁用");
+        }
+        InboundClient client = factory.traceEventClient(endpointOf(node), new EslMetrics() {
+            @Override
+            public void eventDropped(String eventName) {
+                onDropped.run();
+            }
+        });
+        client.addEventListener(onEvent::accept);
+        client.addStateListener((from, to, cause) -> onReady.accept(client.isReady()));
+        CompletableFuture<Void> connected = client.connect();
+        connected.exceptionally(e -> {
+            log.warn("节点 {} 追踪事件连接失败: {}", node.name(), NodeSession.describe(e));
+            return null;
+        });
+        return new TraceEventConnection(nodeId, client, connected);
+    }
+
+    /**
+     * 打开 SIP Trace 捕获连接（DEBUG 级别日志）。调用方负责在不需要时关闭。
+     */
+    public LogConnection openSipTraceLog(long nodeId, LogListener listener, Runnable onDropped, Consumer<Boolean> onReady) {
+        NodeInfo node = directory.find(nodeId).orElseThrow(() -> BizException.notFound("节点不存在"));
+        if (!node.enabled()) {
+            throw BizException.badRequest("节点已禁用");
+        }
+        InboundClient client = factory.sipTraceLogClient(endpointOf(node), new EslMetrics() {
+            @Override
+            public void eventDropped(String eventName) {
+                onDropped.run();
+            }
+        });
+        client.addLogListener(listener);
+        client.addStateListener((from, to, cause) -> onReady.accept(client.isReady()));
+        client.connect().exceptionally(e -> {
+            log.warn("节点 {} SIP Trace 日志连接失败: {}", node.name(), NodeSession.describe(e));
+            return null;
+        });
+        return new LogConnection(nodeId, client);
+    }
+
     // ------------------------------------------------------------------ callbacks
 
     @Override

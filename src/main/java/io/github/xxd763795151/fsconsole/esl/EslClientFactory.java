@@ -109,6 +109,40 @@ public class EslClientFactory {
                 .build();
     }
 
+    /**
+     * 通话追踪所需的 Channel 生命周期事件。不含 DTMF（可能含密码）以及 CHANNEL_STATE / CHANNEL_CALLSTATE /
+     * CHANNEL_EXECUTE 等高频事件。
+     */
+    static final String[] TRACE_EVENTS = {"CHANNEL_CREATE", "CHANNEL_PROGRESS", "CHANNEL_PROGRESS_MEDIA",
+            "CHANNEL_ANSWER", "CHANNEL_BRIDGE", "CHANNEL_UNBRIDGE", "CHANNEL_HOLD", "CHANNEL_UNHOLD", "CHANNEL_HANGUP",
+            "CHANNEL_HANGUP_COMPLETE", "CHANNEL_DESTROY"};
+
+    /**
+     * 通话追踪事件连接：带哨兵过滤建立，只接收追踪会话登记的过滤条件（Unique-ID / Channel-Call-UUID / 主被叫号码）
+     * 匹配的事件；顺序分发以保持同一通话各条腿的事件先后。
+     */
+    public InboundClient traceEventClient(NodeEndpoint endpoint, EslMetrics metrics) {
+        return base(endpoint, "trace")
+                .events(TRACE_EVENTS)
+                .filter(ChannelEventConnection.FILTER_HEADER, ChannelEventConnection.SENTINEL_UUID)
+                .dispatch(new DispatchOptions(DispatchMode.SEQUENTIAL, 1, 5000, 2500, BackpressureStrategy.DROP))
+                .metrics(metrics)
+                .reconnectPolicy(reconnectPolicy())
+                .retryInitialConnect(true)
+                .build();
+    }
+
+    /** SIP Trace 捕获连接：DEBUG 级别日志，按需创建，超出处理能力直接丢弃。 */
+    public InboundClient sipTraceLogClient(NodeEndpoint endpoint, EslMetrics metrics) {
+        return base(endpoint, "siptrace")
+                .logLevel(LogLevel.DEBUG)
+                .dispatch(new DispatchOptions(DispatchMode.SEQUENTIAL, 1, 5000, 2500, BackpressureStrategy.DROP))
+                .metrics(metrics)
+                .reconnectPolicy(reconnectPolicy())
+                .retryInitialConnect(true)
+                .build();
+    }
+
     /** 连接测试：不重连。 */
     public InboundClient probeClient(NodeEndpoint endpoint) {
         return base(endpoint, "probe")

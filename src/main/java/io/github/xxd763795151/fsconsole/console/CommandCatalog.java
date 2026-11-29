@@ -1,6 +1,5 @@
 package io.github.xxd763795151.fsconsole.console;
 
-import io.github.xxd763795151.fsconsole.common.BizException;
 import io.github.xxd763795151.fsconsole.common.Validators;
 import io.github.xxd763795151.fsconsole.esl.CommandPolicy;
 import io.github.xxd763795151.fsconsole.esl.RiskLevel;
@@ -8,7 +7,6 @@ import io.github.xxd763795151.fsconsole.esl.RiskLevel;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -36,8 +34,6 @@ public final class CommandCatalog {
     public record Entry(String id, String category, String name, String template, String description,
                         List<Param> params, RiskLevel risk, String example, String condition, boolean bgapiSuggested) {
     }
-
-    private static final Pattern PLACEHOLDER = Pattern.compile("\\$\\{(\\w+)}");
 
     private static final List<Entry> ENTRIES = List.of(
             entry("status", "基础", "运行状态", "status", "查看运行时长、会话数、SPS 与最大会话限制",
@@ -93,9 +89,7 @@ public final class CommandCatalog {
                     "fsctl last_sps", "所有版本", false),
             entry("fsctl_max_sessions", "运行参数", "最大会话限制", "fsctl max_sessions", "查询最大会话数限制", List.of(),
                     "fsctl max_sessions", "所有版本", false),
-            entry("fsctl_sps", "运行参数", "SPS 限制", "fsctl sps", "查询 SPS 限制", List.of(), "fsctl sps", "所有版本", false),
-            entry("fsctl_loglevel", "运行参数", "当前日志级别", "fsctl loglevel", "查询核心日志级别", List.of(),
-                    "fsctl loglevel", "所有版本", false));
+            entry("fsctl_sps", "运行参数", "SPS 限制", "fsctl sps", "查询 SPS 限制", List.of(), "fsctl sps", "所有版本", false));
 
     private CommandCatalog() {
     }
@@ -116,25 +110,6 @@ public final class CommandCatalog {
 
     /** 按参数类型校验后渲染模板。 */
     public static String render(Entry entry, Map<String, String> values) {
-        Matcher m = PLACEHOLDER.matcher(entry.template());
-        StringBuilder sb = new StringBuilder();
-        while (m.find()) {
-            String name = m.group(1);
-            Param param = entry.params().stream().filter(p -> p.name().equals(name)).findFirst()
-                    .orElseThrow(() -> new IllegalStateException("模板参数未定义: " + name));
-            String value = values == null ? null : values.get(name);
-            if (value == null || value.isBlank()) {
-                throw BizException.badRequest(param.label() + " 不能为空");
-            }
-            value = value.trim();
-            if (param.type().pattern != null) {
-                Validators.require(param.type().pattern, value, param.label());
-            } else {
-                Validators.safeText(value, param.label(), 512);
-            }
-            m.appendReplacement(sb, Matcher.quoteReplacement(value));
-        }
-        m.appendTail(sb);
-        return sb.toString().trim();
+        return TemplateRenderer.render(entry.template(), entry.params(), values);
     }
 }

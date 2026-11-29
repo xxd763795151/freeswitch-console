@@ -9,6 +9,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.List;
 import java.util.Map;
 
 @RestController
@@ -16,10 +17,12 @@ import java.util.Map;
 public class SipController {
 
     private final SipService sipService;
+    private final SipControlService controlService;
     private final NodeAccessService access;
 
-    public SipController(SipService sipService, NodeAccessService access) {
+    public SipController(SipService sipService, SipControlService controlService, NodeAccessService access) {
         this.sipService = sipService;
+        this.controlService = controlService;
         this.access = access;
     }
 
@@ -37,6 +40,13 @@ public class SipController {
         return Result.ok(sipService.profileDetail(access.check(nodeId), profile));
     }
 
+    /** 当前运行与曾经运行过的 Profile（供启动已停止的 Profile 选择）。 */
+    @GetMapping("/profiles/{nodeId}/known")
+    @PreAuthorize("hasAuthority('profile:view')")
+    public Result<List<SipControlService.KnownProfile>> knownProfiles(@PathVariable long nodeId) {
+        return Result.ok(controlService.knownProfiles(access.check(nodeId)));
+    }
+
     @GetMapping("/gateways")
     @PreAuthorize("hasAuthority('gateway:view')")
     public Result<SipService.GatewayList> gateways(@RequestParam(required = false) Long nodeId,
@@ -49,8 +59,20 @@ public class SipController {
     @GetMapping("/gateways/{nodeId}/{name}")
     @PreAuthorize("hasAuthority('gateway:view')")
     public Result<SipService.GatewayRow> gateway(@PathVariable long nodeId, @PathVariable String name,
-                                                 @RequestParam(required = false) String profile) {
-        return Result.ok(sipService.gatewayDetail(access.check(nodeId), profile, name));
+                                                 @RequestParam(required = false) String profile,
+                                                 @RequestParam(defaultValue = "false") boolean refresh) {
+        return Result.ok(sipService.gatewayDetail(access.check(nodeId), profile, name, refresh));
+    }
+
+    /** 注册诊断：指定用户在授权范围内的注册情况（按需查询）。 */
+    @GetMapping("/registrations/diagnose")
+    @PreAuthorize("hasAuthority('registration:view')")
+    public Result<SipService.RegistrationDiagnosis> diagnoseRegistration(@RequestParam String user,
+                                                                         @RequestParam(required = false) String domain,
+                                                                         @RequestParam(required = false) Long nodeId,
+                                                                         @RequestParam(required = false) Long groupId,
+                                                                         @RequestParam(defaultValue = "false") boolean refresh) {
+        return Result.ok(sipService.diagnoseRegistration(access.resolveScope(nodeId, groupId), user, domain, refresh));
     }
 
     @GetMapping("/registrations")

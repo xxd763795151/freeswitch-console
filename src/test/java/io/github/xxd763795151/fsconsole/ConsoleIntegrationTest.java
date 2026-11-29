@@ -323,6 +323,22 @@ class ConsoleIntegrationTest {
         assertThat(status.data().path("status").asString()).isEqualTo("SUCCESS");
         assertThat(status.data().path("output").asString()).contains("is ready");
 
+        // 无参数的 loglevel 也会修改运行态，必须确认；命令库不能再推荐它作为查询。
+        assertThat(admin.get("/console/catalog").data().toString()).doesNotContain("fsctl loglevel");
+        long logLevelCommands = sim.received().stream().filter(l -> l.contains("fsctl loglevel")).count();
+        Resp logLevelConfirm = admin.post("/console/execute", java.util.Map.of("nodeId", nodeId, "command", "fsctl loglevel"));
+        assertThat(logLevelConfirm.status()).isEqualTo(428);
+        assertThat(logLevelConfirm.data().path("reason").asString()).contains("并非只读查询");
+        assertThat(sim.received().stream().filter(l -> l.contains("fsctl loglevel")).count()).isEqualTo(logLevelCommands);
+        try {
+            Resp disabled = admin.post("/console/execute", java.util.Map.of("nodeId", nodeId, "command", "fsctl loglevel", "confirmed", true));
+            assertThat(disabled.data().path("output").asString()).contains("DISABLE [-1]");
+            assertThat(sim.coreLogLevel()).isEqualTo(-1);
+        } finally {
+            Resp restored = admin.post("/console/execute", java.util.Map.of("nodeId", nodeId, "command", "fsctl loglevel debug", "confirmed", true));
+            assertThat(restored.data().path("output").asString()).contains("DEBUG [7]");
+        }
+
         Resp forbidden = admin.post("/console/execute", java.util.Map.of("nodeId", nodeId, "command", "system rm -rf /"));
         assertThat(forbidden.status()).isEqualTo(403);
         assertThat(sim.received()).noneMatch(l -> l.contains("system"));
@@ -373,7 +389,7 @@ class ConsoleIntegrationTest {
         assertThat(regs.data().path("rows").size()).isEqualTo(1);
         assertThat(regs.data().path("rows").get(0).path("registration").path("expiresInSeconds").asInt()).isEqualTo(3540);
         Resp modules = admin.get("/modules/" + nodeId);
-        assertThat(modules.data().path("modules").size()).isEqualTo(3);
+        assertThat(modules.data().path("modules").size()).isEqualTo(5);
     }
 
     @Test
@@ -391,7 +407,8 @@ class ConsoleIntegrationTest {
         JsonNode list = data.path("modules");
         assertThat(list.get(0).path("name").asString()).isEqualTo("mod_commands");
         assertThat(list.get(1).path("name").asString()).isEqualTo("mod_dptools");
-        JsonNode sofia = list.get(2);
+        assertThat(list.get(2).path("name").asString()).isEqualTo("mod_event_socket");
+        JsonNode sofia = list.get(3);
         assertThat(sofia.path("name").asString()).isEqualTo("mod_sofia");
         assertThat(sofia.path("filename").asString()).isEqualTo("/usr/lib/freeswitch/mod/mod_sofia.so");
         assertThat(sofia.path("interfaceCount").asInt()).isEqualTo(2);
@@ -457,6 +474,8 @@ class ConsoleIntegrationTest {
     @Test
     @Order(12)
     void liveLogOverWebSocket() throws Exception {
+        long logLevelCommands = sim.received().stream().filter(l -> l.contains("fsctl loglevel")).count();
+        int coreLevel = sim.coreLogLevel();
         List<String> messages = new CopyOnWriteArrayList<>();
         String cookie = admin.cookies.getCookieStore().getCookies().stream()
                 .map(c -> c.getName() + "=" + c.getValue()).reduce((a, b) -> a + "; " + b).orElse("");
@@ -483,6 +502,10 @@ class ConsoleIntegrationTest {
         // 日志中的密码被脱敏
         await(() -> messages.stream().anyMatch(m -> m.contains("password=******")), Duration.ofSeconds(10));
         assertThat(messages).noneMatch(m -> m.contains("abc123"));
+        await(() -> messages.stream().anyMatch(m -> m.contains("\"type\":\"log-subscribed\"")), Duration.ofSeconds(5));
+        assertThat(messages).noneMatch(m -> m.contains("coreLogLevel"));
+        assertThat(sim.received().stream().filter(l -> l.contains("fsctl loglevel")).count()).isEqualTo(logLevelCommands);
+        assertThat(sim.coreLogLevel()).isEqualTo(coreLevel);
         ws.sendText("{\"type\":\"unsubscribe-log\",\"nodeId\":" + nodeId + "}", true).join();
         ws.sendClose(WebSocket.NORMAL_CLOSURE, "bye").join();
     }

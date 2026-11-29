@@ -33,10 +33,10 @@
         </template>
         <span v-if="stoppedReason" class="warn"> · {{ stoppedReason }}</span>
       </div>
-      <el-alert v-if="active && coreLevel && coreLevel.num < levelNum[level]" type="warning" :closable="false" show-icon
+      <el-alert v-if="active" type="info" :closable="false" show-icon
                 style="margin-top: 8px"
-                :title="`该节点 FreeSWITCH 核心日志级别为 ${coreLevel.name}（fsctl loglevel），低于该级别的日志不会产生，因此可能看不到 ${level} 级别日志`"
-                description="如需查看，可由管理员评估后在 fs_cli 中调整（例如 fsctl loglevel info），该设置对整个 FreeSWITCH 进程生效。" />
+                title="FreeSWITCH 核心日志级别未知，平台不自动查询或修改"
+                description="选择的订阅级别不会开启核心已过滤的日志。若缺少所需级别的日志，请管理员评估负载后核对节点日志配置。" />
     </el-card>
     <div ref="box" class="log-box" @scroll="onScroll">
       <div v-for="l in visible" :key="l.seq" class="line" :class="'lv-' + l.level">
@@ -74,7 +74,6 @@ const connected = ref(false)
 const dropped = ref(0)
 const autoStopAt = ref<string | null>(null)
 const stoppedReason = ref('')
-const coreLevel = ref<{ name: string; num: number } | null>(null)
 const lines = ref<LogEntry[]>([])
 const frozen = ref<LogEntry[] | null>(null)
 const box = ref<HTMLDivElement>()
@@ -140,10 +139,9 @@ function onScroll() {
 onMounted(async () => {
   await scope.refresh()
   if (!nodeId.value) nodeId.value = scope.scopedNodes.find(n => n.runtime.online)?.node.id ?? scope.scopedNodes[0]?.node.id ?? null
-  offs.push(socket.on('log-subscribed', (m: { nodeId: number; connected: boolean; autoStopAt: string; backlog: LogEntry[]; coreLogLevel?: string; coreLogLevelNum?: number }) => {
+  offs.push(socket.on('log-subscribed', (m: { nodeId: number; connected: boolean; autoStopAt: string; backlog: LogEntry[] }) => {
     if (m.nodeId !== nodeId.value || !active.value) return
     connected.value = m.connected
-    coreLevel.value = m.coreLogLevel !== undefined ? { name: m.coreLogLevel, num: m.coreLogLevelNum ?? -1 } : null
     autoStopAt.value = m.autoStopAt
     const known = new Set(lines.value.map(l => l.seq))
     append(m.backlog.filter(l => !known.has(l.seq)))

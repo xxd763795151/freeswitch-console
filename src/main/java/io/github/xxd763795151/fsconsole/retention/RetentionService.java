@@ -3,6 +3,11 @@ package io.github.xxd763795151.fsconsole.retention;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import io.github.xxd763795151.fsconsole.alarm.AlarmEngine;
+import io.github.xxd763795151.fsconsole.alarm.AlarmMaintenanceEntity;
+import io.github.xxd763795151.fsconsole.alarm.AlarmMaintenanceMapper;
+import io.github.xxd763795151.fsconsole.alarm.AlarmRecordEntity;
+import io.github.xxd763795151.fsconsole.alarm.AlarmRecordMapper;
 import io.github.xxd763795151.fsconsole.collector.MetricSampleEntity;
 import io.github.xxd763795151.fsconsole.collector.MetricSampleMapper;
 import io.github.xxd763795151.fsconsole.common.BizException;
@@ -17,6 +22,14 @@ import io.github.xxd763795151.fsconsole.system.audit.AuditMapper;
 import io.github.xxd763795151.fsconsole.system.audit.AuditService;
 import io.github.xxd763795151.fsconsole.system.setting.Setting;
 import io.github.xxd763795151.fsconsole.system.setting.SettingsService;
+import io.github.xxd763795151.fsconsole.task.OpsTaskEntity;
+import io.github.xxd763795151.fsconsole.task.OpsTaskItemEntity;
+import io.github.xxd763795151.fsconsole.task.OpsTaskItemMapper;
+import io.github.xxd763795151.fsconsole.task.OpsTaskMapper;
+import io.github.xxd763795151.fsconsole.task.OpsTaskStatus;
+import io.github.xxd763795151.fsconsole.trace.SipTraceService;
+import io.github.xxd763795151.fsconsole.trace.SipTraceSessionEntity;
+import io.github.xxd763795151.fsconsole.trace.SipTraceSessionMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -31,6 +44,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 import java.util.function.Function;
 
 /**
@@ -49,6 +63,11 @@ public class RetentionService {
     private final MetricSampleMapper metricMapper;
     private final NodeConnLogMapper connLogMapper;
     private final SipTestTaskMapper sipTestMapper;
+    private final OpsTaskMapper taskMapper;
+    private final OpsTaskItemMapper taskItemMapper;
+    private final AlarmRecordMapper alarmRecordMapper;
+    private final AlarmMaintenanceMapper maintenanceMapper;
+    private final SipTraceSessionMapper sipTraceMapper;
     private final SettingsService settings;
     private final AuditService auditService;
     private final AtomicBoolean running = new AtomicBoolean();
@@ -58,13 +77,20 @@ public class RetentionService {
     private final int minuteOffset = (int) (Math.random() * 50) + 5;
 
     public RetentionService(AuditMapper auditMapper, CommandHistoryMapper historyMapper, MetricSampleMapper metricMapper,
-                            NodeConnLogMapper connLogMapper, SipTestTaskMapper sipTestMapper, SettingsService settings,
-                            AuditService auditService) {
+                            NodeConnLogMapper connLogMapper, SipTestTaskMapper sipTestMapper, OpsTaskMapper taskMapper,
+                            OpsTaskItemMapper taskItemMapper, AlarmRecordMapper alarmRecordMapper,
+                            AlarmMaintenanceMapper maintenanceMapper, SipTraceSessionMapper sipTraceMapper,
+                            SettingsService settings, AuditService auditService) {
         this.auditMapper = auditMapper;
         this.historyMapper = historyMapper;
         this.metricMapper = metricMapper;
         this.connLogMapper = connLogMapper;
         this.sipTestMapper = sipTestMapper;
+        this.taskMapper = taskMapper;
+        this.taskItemMapper = taskItemMapper;
+        this.alarmRecordMapper = alarmRecordMapper;
+        this.maintenanceMapper = maintenanceMapper;
+        this.sipTraceMapper = sipTraceMapper;
         this.settings = settings;
         this.auditService = auditService;
     }
@@ -124,6 +150,33 @@ public class RetentionService {
                             .isNotNull(SipTestTaskEntity::getResult)
                             .lt(SipTestTaskEntity::getStartedAt, now.minusDays(settings.intValue(Setting.RETENTION_SIP_TEST_DAYS))),
                     ids -> Wrappers.<SipTestTaskEntity>lambdaQuery().in(SipTestTaskEntity::getId, ids));
+            // 只清理已结束的运维任务；没有外键，先删任务项再删任务
+            LocalDateTime taskCutoff = now.minusDays(settings.intValue(Setting.RETENTION_TASK_DAYS));
+            completed &= purge("运维任务", deleted, deadline, taskMapper, OpsTaskEntity::getId,
+                    Wrappers.<OpsTaskEntity>lambdaQuery().select(OpsTaskEntity::getId)
+                            .notIn(OpsTaskEntity::getStatus, OpsTaskStatus.PENDING.name(), OpsTaskStatus.RUNNING.name())
+                            .lt(OpsTaskEntity::getFinishedAt, taskCutoff),
+                    ids -> Wrappers.<OpsTaskEntity>lambdaQuery().in(OpsTaskEntity::getId, ids),
+                    ids -> taskItemMapper.delete(Wrappers.<OpsTaskItemEntity>lambdaQuery().in(OpsTaskItemEntity::getTaskId, ids)));
+            LocalDateTime alarmCutoff = now.minusDays(settings.intValue(Setting.RETENTION_ALARM_DAYS));
+            // 只清理已恢复的告警；告警中的记录不清理
+            completed &= purge("已恢复告警", deleted, deadline, alarmRecordMapper, AlarmRecordEntity::getId,
+                    Wrappers.<AlarmRecordEntity>lambdaQuery().select(AlarmRecordEntity::getId)
+                            .eq(AlarmRecordEntity::getStatus, AlarmEngine.RESOLVED)
+                            .lt(AlarmRecordEntity::getResolvedAt, alarmCutoff),
+                    ids -> Wrappers.<AlarmRecordEntity>lambdaQuery().in(AlarmRecordEntity::getId, ids));
+            completed &= purge("维护窗口", deleted, deadline, maintenanceMapper, AlarmMaintenanceEntity::getId,
+                    Wrappers.<AlarmMaintenanceEntity>lambdaQuery().select(AlarmMaintenanceEntity::getId)
+                            .lt(AlarmMaintenanceEntity::getEndsAt, alarmCutoff),
+                    ids -> Wrappers.<AlarmMaintenanceEntity>lambdaQuery().in(AlarmMaintenanceEntity::getId, ids));
+            // 进行中、待关闭或关闭失败（平台开启的跟踪可能仍未关闭）的 SIP Trace 会话不清理
+            completed &= purge("SIP Trace 会话", deleted, deadline, sipTraceMapper, SipTraceSessionEntity::getId,
+                    Wrappers.<SipTraceSessionEntity>lambdaQuery().select(SipTraceSessionEntity::getId)
+                            .ne(SipTraceSessionEntity::getStatus, SipTraceService.Status.ACTIVE.name())
+                            .notIn(SipTraceSessionEntity::getOffStatus, SipTraceService.OffStatus.PENDING.name(),
+                                    SipTraceService.OffStatus.FAILED.name())
+                            .lt(SipTraceSessionEntity::getEndedAt, now.minusDays(settings.intValue(Setting.RETENTION_SIP_TRACE_DAYS))),
+                    ids -> Wrappers.<SipTraceSessionEntity>lambdaQuery().in(SipTraceSessionEntity::getId, ids));
         } catch (RuntimeException e) {
             error = e.getMessage();
             completed = false;
@@ -147,6 +200,18 @@ public class RetentionService {
                               Function<T, Long> idOf,
                               com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<T> select,
                               Function<List<Long>, com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<T>> deleteBy) {
+        return purge(label, deleted, deadline, mapper, idOf, select, deleteBy, ids -> {
+        });
+    }
+
+    /**
+     * @param beforeDelete 删除本批记录前执行（例如先删除关联的子表记录）
+     */
+    private <T> boolean purge(String label, Map<String, Long> deleted, Instant deadline, BaseMapper<T> mapper,
+                              Function<T, Long> idOf,
+                              com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<T> select,
+                              Function<List<Long>, com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<T>> deleteBy,
+                              Consumer<List<Long>> beforeDelete) {
         int batch = settings.intValue(Setting.RETENTION_BATCH_SIZE);
         long total = 0;
         while (Instant.now().isBefore(deadline)) {
@@ -155,6 +220,7 @@ public class RetentionService {
                 deleted.put(label, total);
                 return true;
             }
+            beforeDelete.accept(ids);
             total += mapper.delete(deleteBy.apply(ids));
             if (ids.size() < batch) {
                 deleted.put(label, total);

@@ -41,7 +41,28 @@
           <span :class="{ 'bad-text': data.gatewayAbnormal > 0 }">{{ data.gatewayAbnormal }}</span>
         </div>
       </div>
+      <div v-if="alarms" class="stat clickable" @click="go('/monitor/alarms')">
+        <div class="label">告警中（严重 / 警告）</div>
+        <div class="value">
+          <span :class="{ 'bad-text': alarms.bySeverity.CRITICAL > 0 }">{{ alarms.bySeverity.CRITICAL }}</span>
+          <span class="muted"> / </span>
+          <span :class="{ 'warn-text': alarms.bySeverity.WARNING > 0 }">{{ alarms.bySeverity.WARNING }}</span>
+        </div>
+        <div class="muted">未确认 {{ alarms.unacked }}{{ alarms.maintenanceNodes ? `，维护中节点 ${alarms.maintenanceNodes}` : '' }}</div>
+      </div>
     </div>
+
+    <el-card v-if="alarms && alarms.latest.length" shadow="never">
+      <template #header>
+        <div class="toolbar"><span class="card-title">当前告警</span><div class="spacer" /><el-link type="primary" @click="go('/monitor/alarms')">全部告警</el-link></div>
+      </template>
+      <el-table :data="alarms.latest" size="small" :show-header="false">
+        <el-table-column width="70"><template #default="{ row }"><SeverityTag :severity="row.severity" /></template></el-table-column>
+        <el-table-column width="140"><template #default="{ row }"><b>{{ row.nodeName }}</b></template></el-table-column>
+        <el-table-column show-overflow-tooltip><template #default="{ row }">{{ row.ruleName }}：{{ row.message }}</template></el-table-column>
+        <el-table-column width="170"><template #default="{ row }"><span class="muted">{{ fmtTime(row.firedAt) }}{{ row.acked ? ' · 已确认' : '' }}</span></template></el-table-column>
+      </el-table>
+    </el-card>
 
     <el-row :gutter="12" v-if="data">
       <el-col :xs="24" :lg="14">
@@ -117,9 +138,11 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { api } from '@/api/http'
+import { useAuthStore } from '@/stores/auth'
 import { useScopeStore } from '@/stores/scope'
 import { fmtDuration, fmtTime } from '@/utils/format'
-import type { AuditEntry, RuntimeSnapshot, Series, Trend } from '@/api/types'
+import type { AlarmSummary, AuditEntry, RuntimeSnapshot, Series, Trend } from '@/api/types'
+import SeverityTag from '@/components/SeverityTag.vue'
 import StateTag from '@/components/StateTag.vue'
 import TrendChart from '@/components/TrendChart.vue'
 
@@ -140,7 +163,9 @@ interface DashboardData {
 
 const router = useRouter()
 const scope = useScopeStore()
+const auth = useAuthStore()
 const data = ref<DashboardData | null>(null)
+const alarms = ref<AlarmSummary | null>(null)
 const loading = ref(false)
 const autoRefresh = ref(true)
 const updatedAt = ref(0)
@@ -165,6 +190,9 @@ const trendSeries = computed<Series[]>(() => {
 
 async function load() {
   loading.value = true
+  if (auth.has('alarm:view')) {
+    api.get<AlarmSummary>('/alarms/summary', undefined, true).then(s => (alarms.value = s)).catch(() => null)
+  }
   try {
     data.value = await api.get<DashboardData>('/dashboard', scope.params)
     updatedAt.value = Date.now()
@@ -197,5 +225,6 @@ onUnmounted(() => {
 <style scoped>
 .ok-text { color: #67c23a; }
 .bad-text { color: #f56c6c; font-weight: 600; }
+.warn-text { color: #e6a23c; font-weight: 600; }
 .clickable-rows :deep(tr) { cursor: pointer; }
 </style>

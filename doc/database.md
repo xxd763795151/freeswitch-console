@@ -2,7 +2,7 @@
 
 ## 迁移与存储约定
 
-当前有 17 张业务表。默认 H2 文件库位于 `./data/fsconsole.mv.db`，使用 MySQL 兼容模式；MySQL 通过 `mysql` profile 选择。HikariCP 默认池上限 H2 为 10、MySQL 为 20。
+当前有 24 张业务表。默认 H2 文件库位于 `./data/fsconsole.mv.db`，使用 MySQL 兼容模式；MySQL 通过 `mysql` profile 选择。HikariCP 默认池上限 H2 为 10、MySQL 为 20。
 
 Flyway 从 `classpath:db/migration/{vendor}` 加载：
 
@@ -11,10 +11,15 @@ Flyway 从 `classpath:db/migration/{vendor}` 加载：
 | V1 | [H2](../src/main/resources/db/migration/h2/V1__init.sql) / [MySQL](../src/main/resources/db/migration/mysql/V1__init.sql) | 创建节点、权限、审计、监控等 16 张基础表 |
 | V2 | [H2](../src/main/resources/db/migration/h2/V2__seed.sql) / [MySQL](../src/main/resources/db/migration/mysql/V2__seed.sql) | 插入权限和三个内置角色及授权关系 |
 | V3 | [H2](../src/main/resources/db/migration/h2/V3__sip_test.sql) / [MySQL](../src/main/resources/db/migration/mysql/V3__sip_test.sql) | 新增终端测试表及 `sip:test:*` 权限 |
+| V4 | [H2](../src/main/resources/db/migration/h2/V4__v15_foundation.sql) / [MySQL](../src/main/resources/db/migration/mysql/V4__v15_foundation.sql) | V1.5 的 12 个权限：SUPER_ADMIN / OPS_ADMIN 全部授予，READ_ONLY 授 `alarm:view`、`task:view`；已有 `command:execute` 的自定义角色补授 `profile/gateway/registration/trace:control` 与 `trace:view`，保留升级前的原始命令能力；`fs_command_history(mode, created_at)` 索引 |
+| V5 | [H2](../src/main/resources/db/migration/h2/V5__command_template.sql) / [MySQL](../src/main/resources/db/migration/mysql/V5__command_template.sql) | 命令模板表 |
+| V6 | [H2](../src/main/resources/db/migration/h2/V6__ops_task.sql) / [MySQL](../src/main/resources/db/migration/mysql/V6__ops_task.sql) | 运维任务与任务项表 |
+| V7 | [H2](../src/main/resources/db/migration/h2/V7__sip_trace.sql) / [MySQL](../src/main/resources/db/migration/mysql/V7__sip_trace.sql) | SIP Trace 会话表 |
+| V8 | [H2](../src/main/resources/db/migration/h2/V8__alarm.sql) / [MySQL](../src/main/resources/db/migration/mysql/V8__alarm.sql) | 告警规则、告警记录、维护窗口表及预置规则 |
 
 两库使用一致逻辑结构，H2 时间列为 TIMESTAMP，MySQL 为 DATETIME，MySQL 表使用 InnoDB / utf8mb4。多数实体使用 BIGINT 自增主键，关系表用联合主键，设置表用字符串键。当前没有数据库外键，关系一致性由业务服务和事务维护，不存在自动级联删除保证。
 
-下表只列关键字段和约束；完整类型、长度、非空和全部索引以迁移脚本为准。`fs_*`、`sys_*` 表外还有 Flyway 管理的迁移历史表，不属于这 17 张业务表。
+下表只列关键字段和约束；完整类型、长度、非空和全部索引以迁移脚本为准。`fs_*`、`sys_*` 表外还有 Flyway 管理的迁移历史表，不属于这 24 张业务表。
 
 ## 节点配置与连接记录（6 张）
 
@@ -84,6 +89,42 @@ Flyway 从 `classpath:db/migration/{vendor}` 加载：
 
 索引为 `(node_id, started_at)`、`started_at`、`uuid_a`，另有唯一 `request_id`。重启时读取 `result IS NULL` 的任务，先标记待确认再按 UUID 核验，不重拨。`phase` 不是结束标志；终态枚举和完整流程见 [关键设计](design.md)。
 
+## 命令模板（1 张）
+
+`fs_command_template`：`id, name, category, description, command_template, params, example, bgapi_suggested, enabled, created_by, created_by_name, created_at, updated_by_name, updated_at`。`name` 唯一；`params` 为参数定义 JSON（名称、标签、类型、是否必填、说明）。模板只是命令文本，风险在执行时按渲染结果判定，表中不保存风险等级。
+
+## 运维任务（2 张）
+
+| 表 | 关键字段 | 约束与索引 / 说明 |
+| --- | --- | --- |
+| `fs_ops_task` | `id, request_id, op_type, title, command, risk_level, status, status_note, cancel_requested, stop_on_failure, total_count, success_count, failed_count, cancelled_count, max_concurrency, timeout_sec, user_id, username, client_ip, created_at, started_at, finished_at, updated_at` | `request_id` 唯一（幂等）；`created_at`、`(user_id, created_at)`、`(status, created_at)`、`finished_at` 索引；`command` 为脱敏后的命令 |
+| `fs_ops_task_item` | `id, task_id, node_id, node_name, seq, status, result_type, result_summary, result_text, truncated, error_msg, command_count, started_at, finished_at, duration_ms, updated_at` | `(task_id, seq)`、`(node_id, task_id)` 索引；`result_text` 为 H2 CLOB / MySQL MEDIUMTEXT，超出 `task.maxResultChars` 截断并标记 |
+
+任务状态：PENDING / RUNNING / SUCCESS / PARTIAL / FAILED / TIMEOUT / CANCELLED；任务项状态另有 UNKNOWN（平台重启时已下发、结果无法确认）。没有外键，删除任务时先删任务项。
+
+## SIP Trace（1 张）
+
+`fs_sip_trace_session` 只记录会话与 siptrace 开关归属，SIP 报文不入库：
+
+| 字段组 | 字段 | 用途 |
+| --- | --- | --- |
+| 身份与范围 | `id, request_id, node_id, node_name, profile, mode, status` | `request_id` 唯一；`mode` 为 MANAGED / CAPTURE_ONLY；`status` 为 ACTIVE / ENDED / FAILED |
+| 开关归属 | `turned_on, off_status, off_attempts, off_error, off_at` | 是否由本会话下发 on；结束后的关闭责任 NOT_OWNER / PENDING / DONE / FAILED / ABANDONED |
+| 操作者与时间 | `user_id, username, started_at, lease_until, max_until, ended_at, end_reason, stopped_by, updated_at` | 租约、最长时长与结束原因 |
+| 统计 | `captured_count, dropped_count` | 结束时写入的捕获 / 丢弃数 |
+
+索引为 `(node_id, profile, status)`、`off_status`、`started_at`、`ended_at`。平台启动与节点重连时按 `off_status = PENDING`（重连时含 FAILED）补发关闭。
+
+## 告警（3 张）
+
+| 表 | 关键字段 | 约束与索引 / 说明 |
+| --- | --- | --- |
+| `fs_alarm_rule` | `id, name, alarm_type, severity, enabled, builtin, scope_type, scope_id, threshold_value, threshold_mode, recovery_value, duration_sec, recovery_sec, cooldown_min, params, description, created_by_name, created_at, updated_by_name, updated_at` | `name` 唯一；`scope_type` 为 ALL / GROUP / NODE；`params` JSON 目前只有 `objects`（限定的网关 / Profile）；V8 预置 9 条规则（6 条启用、3 条阈值样例停用） |
+| `fs_alarm_record` | `id, active_key, rule_id, rule_name, alarm_type, severity, node_id, node_name, object_key, status, message, trigger_value, last_value, occurrence, pending_since, fired_at, last_seen_at, resolved_at, resolve_reason, duration_sec, acked, acked_by, acked_at, ack_comment` | `active_key` 可空唯一（告警中为 规则\|节点\|对象，恢复后置空）；`(status, fired_at)`、`(node_id, fired_at)`、`fired_at`、`resolved_at`、`(rule_id, node_id, object_key, resolved_at)` 索引；规则名、节点名为触发时快照 |
+| `fs_alarm_maintenance` | `id, node_id, node_name, reason, starts_at, ends_at, ended_early_at, created_by, created_at` | `(node_id, ends_at)`、`ends_at` 索引；提前结束记录 `ended_early_at` |
+
+告警引擎与“确认”操作都用 UpdateWrapper 只更新各自的列，避免互相覆盖。删除规则不删除历史记录；节点删除后其告警记录按快照保留。
+
 ## 保留、清理与演进
 
 | 数据 | 默认保留 | 配置键 |
@@ -93,8 +134,11 @@ Flyway 从 `classpath:db/migration/{vendor}` 加载：
 | 监控指标 | 7 天 | `retention.metricDays` |
 | 连接状态记录 | 30 天 | `retention.connLogDays` |
 | 已结束终端测试 | 90 天 | `retention.sipTestDays` |
+| 已结束运维任务（含任务项） | 30 天 | `retention.taskDays` |
+| 已恢复告警、已结束维护窗口 | 30 天 | `retention.alarmDays` |
+| 已结束且关闭责任已了结的 SIP Trace 会话 | 30 天 | `retention.sipTraceDays` |
 | 节点/用户/角色/设置等配置 | 长期，显式维护 | 无自动历史清理 |
 
-[RetentionService](../src/main/java/io/github/xxd763795151/fsconsole/retention/RetentionService.java) 默认在服务器本地时间 3 点的随机固定分钟执行，每批 1,000 条、批间暂停 200 毫秒、单次最多 10 分钟。通过主键分批删除，记录报告和审计；终端测试仅清理 `result IS NOT NULL` 且开始时间超过保留期限的任务。清理设置不控制应用日志及审计回退文件，文件轮转见 `logback-spring.xml`。
+[RetentionService](../src/main/java/io/github/xxd763795151/fsconsole/retention/RetentionService.java) 默认在服务器本地时间 3 点的随机固定分钟执行，每批 1,000 条、批间暂停 200 毫秒、单次最多 10 分钟。通过主键分批删除，记录报告和审计；终端测试仅清理 `result IS NOT NULL` 且开始时间超过保留期限的任务；运维任务只清理 PENDING / RUNNING 以外、`finished_at` 超期的任务，并先删除其任务项；告警只清理 RESOLVED 且 `resolved_at` 超期的记录，维护窗口按 `ends_at`；SIP Trace 会话不清理 ACTIVE 以及 `off_status` 为 PENDING / FAILED（平台开启的跟踪可能仍未关闭）的记录。清理设置不控制应用日志及审计回退文件，文件轮转见 `logback-spring.xml`。
 
-新增表或字段时为 H2/MySQL 同时添加对应 Flyway 增量版本，检查实体、Mapper、索引和保留逻辑。不要修改已发布迁移，不把数据库切换描述成自动数据迁移。告警、通用运维任务、可管理命令模板当前尚无表，不能引用 PRD 曾列出的建议表作为既有依赖。
+新增表或字段时为 H2/MySQL 同时添加对应 Flyway 增量版本，检查实体、Mapper、索引和保留逻辑。不要修改已发布迁移，不把数据库切换描述成自动数据迁移。V4–V8 在本分支新增、尚未发布；一旦发布，后续变更同样只能追加新版本。

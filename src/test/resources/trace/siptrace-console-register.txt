@@ -1,0 +1,34 @@
+recv 913 bytes from udp/[198.51.100.20]:14665 at 21:39:56.005821:
+------------------------------------------------------------------------
+REGISTER sip:192.0.2.10 SIP/2.0
+Via: SIP/2.0/UDP 198.51.100.20:14665;branch=z9hG4bK-register;rport
+Call-ID: console-register-sample
+From: "1012"<sip:1012@192.0.2.10>;tag=11301f51
+To: "1012"<sip:1012@192.0.2.10>
+CSeq: 168 REGISTER
+Max-Forwards: 70
+Contact: <sip:1012@198.51.100.20:14665>;+sip.instance="<urn:uuid:00000000-0000-0000-0000-000000000001>"
+Expires: 60
+Allow: INVITE,ACK,CANCEL,OPTIONS,BYE,REFER,NOTIFY,MESSAGE,REGISTER,SUBSCRIBE,INFO,PUBLISH
+Supported: replaces,answermode,eventlist,outbound,path
+User-Agent: Sample Softphone
+Authorization: Digest username="1012", response="sample-digest-response"
+Allow-Events: hold,talk,conference,dialog
+Content-Length: 0
+
+
+send 580 bytes to udp/[198.51.100.20]:14665 at 21:39:56.009608:
+------------------------------------------------------------------------
+SIP/2.0 200 OK
+Via: SIP/2.0/UDP 198.51.100.20:14665;branch=z9hG4bK-register;rport=14665
+From: "1012"<sip:1012@192.0.2.10>;tag=11301f51
+To: "1012" <sip:1012@192.0.2.10>;tag=sample-response
+Call-ID: console-register-sample
+CSeq: 168 REGISTER
+Contact: <sip:1012@198.51.100.20:14665>;expires=30
+Date: Mon, 26 Oct 2026 13:39:55 GMT
+User-Agent: FreeSWITCH-mod_sofia/1.10.13-dev~64bit
+Allow: INVITE, ACK, BYE, CANCEL, OPTIONS, MESSAGE, INFO, UPDATE, REGISTER, REFER, NOTIFY, PUBLISH, SUBSCRIBE
+Supported: timer, path, replaces
+Content-Length: 0
+

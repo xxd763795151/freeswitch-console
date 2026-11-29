@@ -4,9 +4,6 @@ import io.github.xxd763795151.esl.command.LogLevel;
 import io.github.xxd763795151.esl.event.LogLine;
 import io.github.xxd763795151.fsconsole.common.BizException;
 import io.github.xxd763795151.fsconsole.common.MaskUtils;
-import io.github.xxd763795151.fsconsole.esl.CommandRequest;
-import io.github.xxd763795151.fsconsole.esl.CommandResult;
-import io.github.xxd763795151.fsconsole.esl.EslCommandGateway;
 import io.github.xxd763795151.fsconsole.esl.LogConnection;
 import io.github.xxd763795151.fsconsole.esl.NodeConnectionManager;
 import io.github.xxd763795151.fsconsole.node.dto.NodeChangedEvent;
@@ -36,6 +33,7 @@ import java.util.concurrent.atomic.AtomicLong;
  * 同一节点的多个查看者共享一条 ESL 日志连接（级别取所有查看者中最详细的级别），
  * 每节点有界环形缓冲、令牌桶限速（超限丢弃并提示）、单次查看自动停止、最后一个查看者离开后延迟释放连接。
  * 原始日志不持久化。
+ * 不探测核心日志级别：无参数的 fsctl loglevel 在部分版本中会禁用日志，不能作为只读查询。
  */
 @Component
 public class LogHub {
@@ -43,18 +41,14 @@ public class LogHub {
     private static final Logger log = LoggerFactory.getLogger(LogHub.class);
     private static final int MAX_LINE_CHARS = 4000;
     private static final Duration RELEASE_GRACE = Duration.ofSeconds(30);
-    private static final java.util.regex.Pattern CORE_LEVEL = java.util.regex.Pattern.compile("log level: (\\w+) \\[(-?\\d+)]");
 
     private final NodeConnectionManager connections;
     private final NodeDirectory directory;
     private final SettingsService settings;
     private final JsonMapper json;
-    private final EslCommandGateway gateway;
     private final Map<Long, Stream> streams = new ConcurrentHashMap<>();
 
-    public LogHub(NodeConnectionManager connections, NodeDirectory directory, SettingsService settings, JsonMapper json,
-                  EslCommandGateway gateway) {
-        this.gateway = gateway;
+    public LogHub(NodeConnectionManager connections, NodeDirectory directory, SettingsService settings, JsonMapper json) {
         this.connections = connections;
         this.directory = directory;
         this.settings = settings;
@@ -86,27 +80,7 @@ public class LogHub {
         msg.put("autoStopAt", until);
         msg.put("connected", stream.connected);
         msg.put("backlog", backlog);
-        CoreLevel core = coreLevel(nodeId);
-        if (core != null) {
-            msg.put("coreLogLevel", core.name());
-            msg.put("coreLogLevelNum", core.level());
-        }
         client.send(write(msg));
-    }
-
-    /** FreeSWITCH 核心日志级别（低于该级别的日志不会产生）。只读查询，缓存 60 秒；查询失败返回 null。 */
-    private CoreLevel coreLevel(long nodeId) {
-        try {
-            CommandResult r = gateway.executeSync(CommandRequest.api(nodeId, "fsctl loglevel")
-                    .cache(Duration.ofSeconds(60)).timeout(Duration.ofSeconds(3)).build());
-            java.util.regex.Matcher m = CORE_LEVEL.matcher(r.text());
-            return r.ok() && m.find() ? new CoreLevel(m.group(1), Integer.parseInt(m.group(2))) : null;
-        } catch (RuntimeException e) {
-            return null;
-        }
-    }
-
-    private record CoreLevel(String name, int level) {
     }
 
     public void unsubscribe(String clientId, long nodeId) {

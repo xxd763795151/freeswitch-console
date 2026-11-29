@@ -63,13 +63,15 @@ public final class CommandPolicy {
             "originate", Set.of(),
             "getenv", Set.of());
 
-    private static final Set<String> FSCTL_READ = Set.of("sps", "max_sessions", "loglevel", "debug_level",
+    // fsctl loglevel 无参数时在部分版本中会设置 DISABLE，不能归为只读。
+    private static final Set<String> FSCTL_READ = Set.of("sps", "max_sessions", "debug_level",
             "last_sps", "min_idle_cpu", "max_dtmf_duration", "min_dtmf_duration", "default_dtmf_duration");
     private static final Set<String> FSCTL_CHANGE = Set.of("loglevel", "debug_level", "flush_db_handles",
             "calibrate_clock", "debug_sql");
-    private static final Set<String> SOFIA_PROFILE_CHANGE = Set.of("rescan", "register", "unregister", "killgw",
-            "startgw", "flush_inbound_reg", "check_sync", "siptrace", "watchdog", "capture", "gwlist");
-    private static final Set<String> SOFIA_PROFILE_HIGH = Set.of("start", "stop", "restart");
+    public static final String PROFILE_CONTROL = "profile:control";
+    public static final String GATEWAY_CONTROL = "gateway:control";
+    public static final String REGISTRATION_CONTROL = "registration:control";
+    public static final String TRACE_CONTROL = "trace:control";
 
     private CommandPolicy() {
     }
@@ -140,17 +142,19 @@ public final class CommandPolicy {
                 return read("sofia", false);
             }
             case "profile" -> {
-                String action = t.length >= 4 ? t[3].toLowerCase(Locale.ROOT) : "";
-                if (SOFIA_PROFILE_HIGH.contains(action)) {
-                    return high("sofia", Set.of(), "Profile " + action + " 会中断该 Profile 上的全部 SIP 业务");
-                }
-                if (SOFIA_PROFILE_CHANGE.contains(action)) {
-                    return new CommandRisk("sofia", RiskLevel.CHANGE, Set.of(), false, "改变 Profile / 网关运行状态");
-                }
-                return high("sofia", Set.of(), "未登记的 sofia profile 操作按高风险处理");
+                return sofiaProfile(t);
             }
-            case "global", "loglevel", "tracelevel" -> {
-                return new CommandRisk("sofia", RiskLevel.CHANGE, Set.of(), false, "修改 Sofia 全局调试 / 跟踪设置");
+            case "global" -> {
+                String action = t.length >= 3 ? t[2].toLowerCase(Locale.ROOT) : "";
+                return switch (action) {
+                    case "siptrace", "capture", "debug" -> sofiaChange(TRACE_CONTROL, "修改 Sofia 全局跟踪 / 调试设置");
+                    case "watchdog" -> sofiaChange(PROFILE_CONTROL, "修改 Sofia 全局 watchdog 设置");
+                    case "standby" -> high("sofia", Set.of(PROFILE_CONTROL), "standby 会使全部 Profile 停止接受新呼叫");
+                    default -> high("sofia", Set.of(), "未登记的 sofia global 操作按高风险处理");
+                };
+            }
+            case "loglevel", "tracelevel" -> {
+                return sofiaChange(TRACE_CONTROL, "修改 Sofia 日志 / 跟踪级别");
             }
             default -> {
                 return high("sofia", Set.of(), "未登记的 sofia 操作按高风险处理");
@@ -158,9 +162,56 @@ public final class CommandPolicy {
         }
     }
 
+    /** sofia profile &lt;name&gt; &lt;action&gt; [target ...]：操作全部网关 / 全部注册的形式按高风险处理。 */
+    private static CommandRisk sofiaProfile(String[] t) {
+        String action = t.length >= 4 ? t[3].toLowerCase(Locale.ROOT) : "";
+        String target = t.length >= 5 ? t[4].toLowerCase(Locale.ROOT) : "";
+        boolean allTargets = target.isEmpty() || "all".equals(target) || "_all_".equals(target);
+        switch (action) {
+            case "start" -> {
+                return sofiaChange(PROFILE_CONTROL, "启动 Profile");
+            }
+            case "stop", "restart" -> {
+                return high("sofia", Set.of(PROFILE_CONTROL), "Profile " + action + " 会中断该 Profile 上的全部 SIP 业务");
+            }
+            case "rescan", "watchdog" -> {
+                return sofiaChange(PROFILE_CONTROL, "重新扫描 Profile 配置 / 修改 watchdog");
+            }
+            case "gwlist" -> {
+                return read("sofia", false);
+            }
+            case "register", "unregister", "killgw", "startgw" -> {
+                return allTargets
+                        ? high("sofia", Set.of(GATEWAY_CONTROL), action + " 未指定单个网关，将作用于该 Profile 的全部网关")
+                        : sofiaChange(GATEWAY_CONTROL, "改变网关运行状态");
+            }
+            case "flush_inbound_reg", "check_sync" -> {
+                boolean reboot = false;
+                for (int i = 4; i < t.length; i++) {
+                    if ("reboot".equalsIgnoreCase(t[i])) {
+                        reboot = true;
+                    }
+                }
+                return target.isEmpty() || reboot
+                        ? high("sofia", Set.of(REGISTRATION_CONTROL), action + " 未指定目标或要求终端重启，将影响全部注册终端")
+                        : sofiaChange(REGISTRATION_CONTROL, "清理 / 同步指定的 SIP 注册");
+            }
+            case "siptrace", "capture" -> {
+                return sofiaChange(TRACE_CONTROL, "开启 / 关闭 Profile 的 SIP 跟踪");
+            }
+            default -> {
+                return high("sofia", Set.of(), "未登记的 sofia profile 操作按高风险处理");
+            }
+        }
+    }
+
     private static CommandRisk fsctl(String[] t) {
         String sub = t.length >= 2 ? t[1].toLowerCase(Locale.ROOT) : "";
         boolean noArg = t.length == 2;
+        if ("loglevel".equals(sub) && noArg) {
+            return new CommandRisk("fsctl", RiskLevel.CHANGE, Set.of(), false,
+                    "fsctl loglevel 不带参数可能禁用整个 FreeSWITCH 进程的日志，并非只读查询");
+        }
         if ("last_sps".equals(sub) || noArg && FSCTL_READ.contains(sub)) {
             return read("fsctl", false);
         }
@@ -172,6 +223,10 @@ public final class CommandPolicy {
 
     private static CommandRisk read(String name, boolean heavy) {
         return new CommandRisk(name, RiskLevel.READ, Set.of(), heavy, heavy ? "较重查询，按需执行" : "只读查询");
+    }
+
+    private static CommandRisk sofiaChange(String perm, String reason) {
+        return new CommandRisk("sofia", RiskLevel.CHANGE, Set.of(perm), false, reason);
     }
 
     private static CommandRisk high(String name, Set<String> perms, String reason) {

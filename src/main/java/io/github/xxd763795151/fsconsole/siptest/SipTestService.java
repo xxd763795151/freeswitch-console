@@ -12,9 +12,9 @@ import io.github.xxd763795151.fsconsole.esl.CommandRequest;
 import io.github.xxd763795151.fsconsole.esl.CommandResult;
 import io.github.xxd763795151.fsconsole.esl.EslCommandGateway;
 import io.github.xxd763795151.fsconsole.esl.RiskLevel;
-import io.github.xxd763795151.fsconsole.esl.parser.SofiaParser;
 import io.github.xxd763795151.fsconsole.esl.parser.SofiaParser.Registration;
 import io.github.xxd763795151.fsconsole.node.dto.NodeInfo;
+import io.github.xxd763795151.fsconsole.sip.SipService;
 import io.github.xxd763795151.fsconsole.security.LoginUser;
 import io.github.xxd763795151.fsconsole.system.audit.AuditContext;
 import io.github.xxd763795151.fsconsole.system.audit.Audited;
@@ -31,7 +31,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import java.util.regex.Pattern;
 
 /**
  * SIP 终端测试：呼叫指定注册终端并播放音频、顺序呼叫两个终端并桥接。
@@ -42,13 +41,13 @@ import java.util.regex.Pattern;
 @Service
 public class SipTestService {
 
-    private static final Pattern REQUEST_ID = Pattern.compile("^[A-Za-z0-9\\-]{8,64}$");
     private static final int DEFAULT_RING_TIMEOUT = 30;
     private static final int DEFAULT_MAX_DURATION = 300;
     private static final int MIN_RING_TIMEOUT = 5;
     private static final int MIN_DURATION = 10;
 
     private final EslCommandGateway gateway;
+    private final SipService sipService;
     private final SipTestTracker tracker;
     private final SipTestTaskMapper mapper;
     private final SettingsService settings;
@@ -58,7 +57,9 @@ public class SipTestService {
     private final Object admission = new Object();
 
     public SipTestService(EslCommandGateway gateway, SipTestTracker tracker, SipTestTaskMapper mapper,
-                          SettingsService settings, CommandAuthorizer authorizer, NodeRuntimeCache runtimeCache) {
+                          SettingsService settings, CommandAuthorizer authorizer, NodeRuntimeCache runtimeCache,
+                          SipService sipService) {
+        this.sipService = sipService;
         this.gateway = gateway;
         this.tracker = tracker;
         this.mapper = mapper;
@@ -280,22 +281,8 @@ public class SipTestService {
 
     /** 按 Call-ID + Contact 精确匹配；search 为 null 时查询整个 Profile。 */
     private Registration findRegistration(NodeInfo node, TargetRef ref, String search) {
-        String cmd = "sofia xmlstatus profile " + ref.profile() + " reg" + (search == null ? "" : " " + search);
-        CommandResult r = gateway.executeSync(CommandRequest.api(node.id(), cmd).heavy().build());
-        if (!r.ok() || r.text().startsWith("Invalid")) {
-            throw new BizException(HttpStatus.CONFLICT, "查询注册记录失败（Profile 不存在或 Sofia 不可用）: " + r.text());
-        }
-        if (r.truncated()) {
-            throw new BizException(HttpStatus.CONFLICT, "注册记录过多，查询结果被截断，无法确认目标终端");
-        }
-        try {
-            return SofiaParser.registrations(ref.profile(), r.body()).stream()
-                    .filter(x -> ref.callId().equals(x.callId()) && ref.contact().equals(x.contact()))
-                    .findFirst()
-                    .orElse(null);
-        } catch (IllegalArgumentException e) {
-            throw new BizException(HttpStatus.BAD_GATEWAY, "注册记录无法解析: " + e.getMessage());
-        }
+        return sipService.findRegistration(node, ref.profile(), search,
+                x -> ref.callId().equals(x.callId()) && ref.contact().equals(x.contact()));
     }
 
     private void checkFileExists(NodeInfo node, AudioSource audio) {
@@ -415,7 +402,7 @@ public class SipTestService {
     }
 
     private static String requestId(String value) {
-        return Validators.require(REQUEST_ID, value, "requestId");
+        return Validators.requestId(value);
     }
 
     /** null 表示尚未获取到节点模块列表。 */

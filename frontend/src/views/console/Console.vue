@@ -54,7 +54,13 @@
 
     <el-col :xs="24" :lg="8">
       <el-card shadow="never">
-        <template #header><div class="card-title">常用命令</div></template>
+        <template #header>
+          <div class="toolbar">
+            <span class="card-title">常用命令</span>
+            <div class="spacer" />
+            <el-link v-if="auth.has('command:template')" type="primary" @click="router.push('/console/templates')">管理模板</el-link>
+          </div>
+        </template>
         <el-input v-model="catalogFilter" placeholder="搜索" size="small" clearable prefix-icon="Search" style="margin-bottom: 8px" />
         <el-collapse v-model="openCategories">
           <el-collapse-item v-for="(items, cat) in grouped" :key="cat" :name="cat" :title="String(cat)">
@@ -64,7 +70,7 @@
                 <RiskTag :level="e.risk" />
               </div>
               <div class="mono">{{ e.template }}</div>
-              <div class="muted">{{ e.description }} · {{ e.condition }}</div>
+              <div class="muted">{{ e.description }}{{ e.condition ? ' · ' + e.condition : '' }}</div>
             </div>
           </el-collapse-item>
         </el-collapse>
@@ -90,7 +96,9 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
+import { useRouter } from 'vue-router'
 import { api } from '@/api/http'
+import { useAuthStore } from '@/stores/auth'
 import { useScopeStore } from '@/stores/scope'
 import { copyText, fmtTime } from '@/utils/format'
 import RiskTag from '@/components/RiskTag.vue'
@@ -99,6 +107,12 @@ interface CatalogEntry {
   id: string; category: string; name: string; template: string; description: string
   params: Array<{ name: string; label: string; type: string; required: boolean; description: string }>
   risk: string; example: string; condition: string; bgapiSuggested: boolean
+  /** 可管理模板的 id（内置命令库为空） */
+  managedId?: number
+}
+interface ManagedTemplate {
+  id: number; name: string; category: string; description: string | null; template: string
+  params: CatalogEntry['params']; example: string | null; bgapiSuggested: boolean; risk: string
 }
 interface ExecResult {
   historyId: number | null; nodeId: number; nodeName: string; command: string; mode: string; riskLevel: string
@@ -107,6 +121,8 @@ interface ExecResult {
 interface Job { jobUuid: string; status: string; output: string | null; finishedAt: string | null }
 
 const scope = useScopeStore()
+const auth = useAuthStore()
+const router = useRouter()
 const nodeId = ref<number | null>(scope.nodeId)
 const mode = ref<'API' | 'BGAPI'>('API')
 const command = ref('')
@@ -222,7 +238,9 @@ function pick(e: CatalogEntry) {
 async function runTemplate() {
   if (!picked.value || !nodeId.value) return
   try {
-    const r = await api.post<ExecResult>('/console/template', { nodeId: nodeId.value, templateId: picked.value.id, params, mode: mode.value })
+    const r = picked.value.managedId
+      ? await api.post<ExecResult>(`/console/templates/${picked.value.managedId}/execute`, { nodeId: nodeId.value, params, mode: mode.value })
+      : await api.post<ExecResult>('/console/template', { nodeId: nodeId.value, templateId: picked.value.id, params, mode: mode.value })
     templateVisible.value = false
     push(r)
   } catch {
@@ -235,7 +253,16 @@ async function copy(text: string) {
 }
 
 onMounted(async () => {
-  catalog.value = await api.get<CatalogEntry[]>('/console/catalog')
+  const [builtin, managed] = await Promise.all([
+    api.get<CatalogEntry[]>('/console/catalog'),
+    api.get<ManagedTemplate[]>('/console/templates', undefined, true).catch(() => [] as ManagedTemplate[])
+  ])
+  // 可管理模板与内置命令库并列展示；执行时服务端按实际渲染出的命令重新分级授权
+  catalog.value = [...builtin, ...managed.map(t => ({
+    id: `t-${t.id}`, managedId: t.id, category: `模板 · ${t.category}`, name: t.name, template: t.template,
+    description: t.description ?? '', params: t.params, risk: t.risk, example: t.example ?? '', condition: '',
+    bgapiSuggested: t.bgapiSuggested
+  }))]
   await scope.refresh()
   if (!nodeId.value) nodeId.value = scope.scopedNodes.find(n => n.runtime.online)?.node.id ?? scope.scopedNodes[0]?.node.id ?? null
 })

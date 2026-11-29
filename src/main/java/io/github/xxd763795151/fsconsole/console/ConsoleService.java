@@ -243,12 +243,13 @@ public class ConsoleService implements BackgroundJobListener {
     // ------------------------------------------------------------------ history
 
     public PageResult<CommandHistoryEntity> history(LoginUser user, long page, long size, Long nodeId, String keyword,
-                                                    String status, boolean all) {
+                                                    String status, String mode, boolean all) {
         boolean viewAll = all && user.hasPermission("command:history");
         return PageResult.of(historyMapper.selectPage(Page.of(page, size), Wrappers.<CommandHistoryEntity>lambdaQuery()
                 .eq(!viewAll, CommandHistoryEntity::getUserId, user.getId())
                 .eq(nodeId != null, CommandHistoryEntity::getNodeId, nodeId)
                 .eq(StringUtils.hasText(status), CommandHistoryEntity::getStatus, status)
+                .eq(StringUtils.hasText(mode), CommandHistoryEntity::getMode, mode)
                 .like(StringUtils.hasText(keyword), CommandHistoryEntity::getCommand, keyword)
                 .orderByDesc(CommandHistoryEntity::getId)));
     }

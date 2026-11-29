@@ -40,6 +40,9 @@
             <el-button size="small" @click="recordVisible = true">录音</el-button>
           </template>
           <el-button v-perm="'call:setvar'" size="small" @click="setvarVisible = true">修改变量</el-button>
+          <div class="spacer" />
+          <el-button v-if="auth.has('trace:control')" size="small" icon="Aim" @click="goTool('/calls/trace')">追踪事件</el-button>
+          <el-button v-if="auth.has('diagnose:run')" size="small" icon="FirstAidKit" @click="goTool('/tools/call')">通话诊断</el-button>
         </div>
 
         <el-tabs v-model="tab">
@@ -118,6 +121,7 @@
 
 <script setup lang="ts">
 import { reactive, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { api, ApiError } from '@/api/http'
 import { useAuthStore } from '@/stores/auth'
@@ -135,6 +139,7 @@ interface Detail {
 const props = defineProps<{ modelValue: boolean; nodeId: number; uuid: string }>()
 const emit = defineEmits<{ 'update:modelValue': [boolean]; changed: [] }>()
 const auth = useAuthStore()
+const router = useRouter()
 const detail = ref<Detail | null>(null)
 const loading = ref(false)
 const error = ref('')
@@ -169,6 +174,12 @@ async function load() {
   } finally {
     loading.value = false
   }
+}
+
+/** 打开通话追踪 / 通话诊断，并带上当前 Channel。 */
+function goTool(path: string) {
+  emit('update:modelValue', false)
+  router.push({ path, query: { nodeId: String(props.nodeId), uuid: currentUuid.value } })
 }
 
 function jump(uuid: string) {
