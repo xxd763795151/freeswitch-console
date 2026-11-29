@@ -55,8 +55,8 @@ java -jar target/freeswitch-console-1.0.0.jar
 
 打开 `http://<host>:8080`，使用 `admin` 登录。首次启动时：
 
-- 若配置了 `fsconsole.security.init-admin-password`，使用该密码；
-- 否则随机生成初始密码并在启动日志中打印一次（搜索「已创建初始管理员账号」）。
+- 默认使用 `fsconsole.security.init-admin-password`（默认 `123456`）；
+- 若将该配置留空，则随机生成初始密码并在启动日志中打印一次（搜索「已创建初始管理员账号」）。
 
 首次登录必须修改密码。
 
@@ -84,7 +84,7 @@ java -jar freeswitch-console-1.0.0.jar --spring.profiles.active=mysql \
 | `fsconsole.data-dir` | ./data | H2 数据与密钥文件目录 |
 | `fsconsole.log-dir` | ./logs | 应用日志、审计回退日志 |
 | `fsconsole.security.secret-key` | 空 | ESL 密码加密密钥（Base64 的 32 字节）。为空时自动生成 `${data-dir}/secret.key`，**请备份**，丢失后已保存的 ESL 密码无法解密 |
-| `fsconsole.security.init-admin-password` | 空 | 初始管理员密码 |
+| `fsconsole.security.init-admin-password` | 123456 | 初始管理员密码，置空时随机生成并在首次启动日志中打印一次 |
 | `fsconsole.esl.job-timeout` | 5m | bgapi 结果最长等待时间 |
 | `fsconsole.esl.startup-stagger` | 300ms | 启动时各节点建立连接的间隔 |
 

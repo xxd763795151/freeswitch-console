@@ -36,11 +36,11 @@ mvn test "-Dskip.frontend=true"
 | [Setting.java](../src/main/java/io/github/xxd763795151/fsconsole/system/setting/Setting.java) + `sys_setting` | 在线运维参数、默认值、范围及生效方式：IMMEDIATE / RECONNECT / RESTART |
 | [logback-spring.xml](../src/main/resources/logback-spring.xml) | 应用日志与独立审计回退日志及轮转 |
 
-常用启动参数：`fsconsole.data-dir`（默认 `./data`）、`fsconsole.log-dir`（默认 `./logs`）、`fsconsole.security.secret-key`（Base64 32 字节）、`fsconsole.security.init-admin-password`、`fsconsole.esl.job-timeout`（默认 5 分钟）、`fsconsole.esl.startup-stagger`（默认 300 毫秒）。
+常用启动参数：`fsconsole.data-dir`（默认 `./data`）、`fsconsole.log-dir`（默认 `./logs`）、`fsconsole.security.secret-key`（Base64 32 字节）、`fsconsole.security.init-admin-password`（默认 `123456`）、`fsconsole.esl.job-timeout`（默认 5 分钟）、`fsconsole.esl.startup-stagger`（默认 300 毫秒）。
 
 ESL 事件队列容量和重连最大间隔需重连生效，指标写入队列容量需重启生效，其他参数按 `Setting.apply` 处理。新节点默认超时不等于已经保存节点的超时会一并改变。
 
-首次启动创建 `admin`：使用显式配置的初始密码，否则随机生成并仅在创建时打印；首次登录强制改密。
+首次启动创建 `admin`：默认使用 `fsconsole.security.init-admin-password`（默认 `123456`），置空时随机生成并仅在创建时打印；首次登录强制改密。
 
 MySQL 需先建立数据库并配置 `FSCONSOLE_DB_URL`、`FSCONSOLE_DB_USER`、`FSCONSOLE_DB_PASSWORD`，再使用：
 
