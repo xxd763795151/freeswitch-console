@@ -1,6 +1,6 @@
 # FreeSWITCH Console
 
-基于 ESL 的 FreeSWITCH 多节点可视化运维管理平台（V1.0 核心运维管理 + V1.5 诊断与批量运维）。
+基于 ESL 的 FreeSWITCH 多节点可视化运维管理平台。
 
 A lightweight web-based console for managing, operating, and monitoring multiple FreeSWITCH nodes via ESL.
 
@@ -8,37 +8,30 @@ A lightweight web-based console for managing, operating, and monitoring multiple
 
 ## 功能
 
-### V1.0 核心运维管理
-
 | 模块 | 内容 |
 | --- | --- |
 | 工作台 | 节点总数/在线/离线、Channel/Call 汇总、SPS、网关正常/异常、节点状态列表、最近 1 小时并发趋势、最近操作；按全部/分组/节点筛选；只读缓存 |
-| 节点管理 | 节点增删改、分组、标签、分步连接测试（TCP→认证→API→版本→状态）、节点详情、ESL 连接状态与变化记录、手动重连/断开、基础能力探测 |
+| 节点管理 | 节点增删改、分组、标签、分步连接测试（TCP→认证→API→版本→状态）、节点详情、ESL 连接状态与变化记录、手动重连/断开 |
 | ESL 连接 | 每节点命令连接 + 事件连接（HEARTBEAT、sofia::gateway_state），日志连接按需建立；指数退避自动重连；认证失败不无限重试；应用重启后自动恢复 |
+| 能力探测 | 节点详情中的能力矩阵（支持 / 不支持 / 未知），依据连接后 `show modules` 中的模块与 API 名称；探测失败或结果截断为“未知”，不为探测改变节点状态 |
 | 实时通话 | 全部/分组/节点 Channel 列表，按 UUID/主叫/被叫/状态/关键字/SIP Call-ID 搜索，UUID 跨节点定位，Channel 详情（SIP/RTP/Codec/关联 Leg/全部变量，支持过滤与复制） |
 | 通话控制 | 挂断、转接、保持/恢复、录音开始/停止、白名单内变量修改；全部二次确认 + 审计 |
 | SIP 管理 | Sofia Profile 列表与详情、网关列表与详情（按 节点+Profile+名称 定位，NOREG 不判为故障）、SIP 注册按需查询与诊断 |
-| 终端测试 | 从 SIP 注册列表呼叫指定 Contact 并播放音频（指定次数）、同节点双终端顺序呼叫并桥接；只拨所选 Contact，不呼叫分机的其他终端；区分命令已提交 / 呼叫已建立 / 测试已结束；手动结束、最大时长由 FreeSWITCH 侧 sched_hangup 保证；断连后标记状态待确认并按 UUID 核验；权限 `sip:test:*` + 二次确认 + 审计 |
-| 模块管理 | 已加载模块与接口列表；V1.5 起支持加载 / 卸载 / 重载（见下表） |
-| 命令控制台 | api / bgapi（Job-UUID 跟踪、区分提交与最终结果、超时）、常用命令库（参数类型校验）、风险分级与二次确认、命令历史（脱敏） |
-| 实时日志 | WebSocket 推送；多人查看同一节点共享订阅；级别/关键字过滤、自动滚动、暂停、清空、导出；限速、环形缓冲、自动停止、脱敏 |
-| 基础监控 | 各节点当前指标；1h / 24h / 7d 趋势（Channel、Call、SPS、在线节点、网关异常、ESL 耗时、重连次数） |
-| 用户权限 | RBAC（超级管理员 / 运维管理员 / 只读用户 + 自定义角色），节点范围按分组授权，后端强制校验 |
-| 操作审计 | 用户、时间、来源 IP、类型、节点、对象、参数摘要、结果、耗时；敏感信息脱敏；写库失败写入回退日志 |
-| 系统设置 | 超时、重连、采集周期、并发限制、缓存时间、日志上限、事件队列上限、保留期限等在线配置；每日低峰小批量清理 |
-
-### V1.5 诊断与批量运维
-
-| 模块 | 内容 |
-| --- | --- |
 | 运行态控制 | Profile 启动 / 重新扫描 / 停止 / 重启，网关注册 / 注销 / 运行态删除（操作前核对网关所属 Profile），按 Call-ID 清理单个注册，模块加载 / 卸载 / 重载；按实际下发的命令与原始命令共用风险分级和权限映射，二次确认 + 审计；`mod_event_socket`、`mod_commands` 及设置中的受保护模块禁止卸载 / 重载；不修改 XML 持久化配置 |
-| 能力探测 | 节点详情中的能力矩阵（支持 / 不支持 / 未知），依据连接后 `show modules` 中的模块与 API 名称；探测失败或结果截断为“未知”，不为探测改变节点状态 |
+| 终端测试 | 从 SIP 注册列表呼叫指定 Contact 并播放音频（指定次数）、同节点双终端顺序呼叫并桥接；只拨所选 Contact，不呼叫分机的其他终端；区分命令已提交 / 呼叫已建立 / 测试已结束；手动结束、最大时长由 FreeSWITCH 侧 sched_hangup 保证；断连后标记状态待确认并按 UUID 核验；权限 `sip:test:*` + 二次确认 + 审计 |
+| 模块管理 | 已加载模块与接口列表，支持模块加载 / 卸载 / 重载；`mod_event_socket`、`mod_commands` 及设置中的受保护模块禁止卸载 / 重载 |
+| 命令控制台 | api / bgapi（Job-UUID 跟踪、区分提交与最终结果、超时）、常用命令库（参数类型校验）、风险分级与二次确认、命令历史（脱敏） |
 | 命令模板 | 管理带参数的命令模板（参数类型校验，首个词必须是字面量命令名）；执行时按渲染结果走原始命令的授权，模板不能放宽权限 |
 | 任务中心 | 批量查询状态 / 版本 / 模块 / Sofia、批量刷新、批量 reloadxml、批量执行授权命令；requestId 幂等，单任务并发与节点数、超时、结果大小受限；高风险命令逐节点串行、失败即停；取消只影响未下发节点；平台重启后标记“结果未知 / 未下发”，不重放 |
 | 健康检查与诊断 | 单节点健康检查（受命令数、时长、结果大小预算约束，记录为任务）；通话诊断（Channel 详情、关联 Channel，以及追踪会话采集到的事件、挂断原因与 RTP 统计）；网关诊断（状态、所属 Profile、最近状态事件与失败信息，NOREG 不判为故障） |
 | 通话追踪 | 按进行中的 Channel UUID 或主被叫号码追踪 Channel 生命周期事件，跟随同一呼叫的其他腿与桥接对端；按需连接、ESL 过滤、限时限量、只在内存中保存；不订阅 DTMF |
 | SIP Trace | 托管模式（同一 Profile 的会话共享一次开启，租约到期或最后一个会话结束时关闭，只关闭平台自己开启的跟踪）或仅捕获模式（siptrace 已在平台外开启）；解析请求 / 响应、按 Call-ID 汇总、关键字过滤、导出；消息表格 / 单 Call-ID 信令时序图切换，点击箭头查看报文，支持全屏；认证信息与 SRTP 密钥脱敏；平台重启或重连后对遗留跟踪补发关闭 |
+| 实时日志 | WebSocket 推送；多人查看同一节点共享订阅；级别/关键字过滤、自动滚动、暂停、清空、导出；限速、环形缓冲、自动停止、脱敏 |
+| 基础监控 | 各节点当前指标；1h / 24h / 7d 趋势（Channel、Call、SPS、在线节点、网关异常、ESL 耗时、重连次数） |
 | 告警 | 节点离线、ESL 认证失败、状态查询 / 后台采集失败、网关 / Profile 异常，以及默认停用的 Channel 数、SPS、ESL 命令失败率阈值样例；持续时间、恢复值与恢复持续（防抖）、冷却期内重新打开、维护窗口、确认；只读取平台内存运行态，只在平台内展示（顶部告警角标、工作台、节点详情） |
+| 用户权限 | RBAC（超级管理员 / 运维管理员 / 只读用户 + 自定义角色），节点范围按分组授权，后端强制校验 |
+| 操作审计 | 用户、时间、来源 IP、类型、节点、对象、参数摘要、结果、耗时；敏感信息脱敏；写库失败写入回退日志 |
+| 系统设置 | 超时、重连、采集周期、并发限制、缓存时间、日志上限、事件队列上限、保留期限等在线配置；每日低峰小批量清理 |
 
 ## 运行环境
 
@@ -48,8 +41,56 @@ A lightweight web-based console for managing, operating, and monitoring multiple
 
 ## 构建与启动
 
+### 1. 构建发布包
+
 ```bash
 mvn clean package
+```
+
+构建完成后会在 `target/` 下生成可执行 JAR（`target/freeswitch-console-1.0.0.jar`）与可部署压缩包（`target/freeswitch-console-1.0.0.zip`）。
+
+只构建后端（跳过前端）：`mvn package -Dskip.frontend=true`。
+
+### 2. 解压部署与脚本启停
+
+将 `target/freeswitch-console-1.0.0.zip` 解压到部署目录后，目录结构如下：
+
+```text
+freeswitch-console-1.0.0/
+├── bin/
+│   ├── start.bat              # Windows 前台启动脚本
+│   ├── start.sh               # Linux 后台启动脚本
+│   └── stop.sh                # Linux 优雅停止脚本
+├── config/
+│   ├── application.yml        # 外部主配置（优先级高于 JAR 内置默认配置）
+│   └── application-mysql.yml  # MySQL Profile 配置
+├── lib/
+│   └── freeswitch-console-1.0.0.jar
+└── README.md
+```
+
+Windows 启动（前台运行，支持透传 Spring Boot 参数）：
+
+```bat
+cd freeswitch-console-1.0.0
+bin\start.bat
+```
+
+Linux 启停（后台运行，日志输出到 `logs/fsconsole.log`，启动控制台输出到 `logs/console.out`）：
+
+```bash
+cd freeswitch-console-1.0.0
+./bin/start.sh
+./bin/stop.sh
+# 超时未退出且确认需要强杀时使用：
+./bin/stop.sh --force
+```
+
+脚本会校验 Java 21+ 并以解压根目录为工作目录启动，默认加载 `./config/` 下的配置文件并在同目录下创建 `./data` 与 `./logs`。可通过环境变量 `JAVA_HOME`、`JAVA_OPTS` 调整 JDK 与 JVM 参数，也可向 `start.bat` / `start.sh` 追加参数（如 `--spring.profiles.active=mysql`、`--server.port=8080`）；`stop.sh` 支持通过 `STOP_TIMEOUT` 调整等待优雅退出的秒数（默认 30 秒）。
+
+也可直接运行 JAR：
+
+```bash
 java -jar target/freeswitch-console-1.0.0.jar
 ```
 
@@ -59,8 +100,6 @@ java -jar target/freeswitch-console-1.0.0.jar
 - 若将该配置留空，则随机生成初始密码并在启动日志中打印一次（搜索「已创建初始管理员账号」）。
 
 首次登录必须修改密码。
-
-只构建后端（跳过前端）：`mvn package -Dskip.frontend=true`。
 
 ## 数据库
 
@@ -163,6 +202,7 @@ src/main/java/io/github/xxd763795151/fsconsole/
   alarm/       告警规则、评估引擎、告警记录与维护窗口
   system/      用户、角色、设置、审计
   security/ config/ common/ retention/
+src/assembly/  打包配置与 Windows / Linux 启停脚本
 frontend/      Vue 3 + TypeScript + Element Plus
 doc/           架构、设计、数据库、开发与验证说明
 AGENTS.md      面向智能体的产品上下文与开发约束

@@ -17,7 +17,7 @@ npm run dev
 后端默认 8080，前端默认 5173。Vite 代理 `/api` 和 `/ws` 到 `http://localhost:8080`，可用环境变量 `FSCONSOLE_BACKEND` 改变开发代理目标。
 
 ```powershell
-# 仓库根目录：构建前后端一体 JAR（默认会调用 npm install 和 npm run build）
+# 仓库根目录：构建前后端一体 JAR 与可部署 ZIP 包（默认会调用 npm install 和 npm run build）
 mvn package
 java -jar target/freeswitch-console-1.0.0.jar
 
@@ -25,7 +25,7 @@ java -jar target/freeswitch-console-1.0.0.jar
 mvn test "-Dskip.frontend=true"
 ```
 
-`npm run build` 执行 `vue-tsc --noEmit` 和 Vite 构建。`-Dskip.frontend=true` 用于后端开发或检查；正式一体 JAR 需要包含前端构建产物，避免把跳过前端的包当成完整交付。
+`npm run build` 执行 `vue-tsc --noEmit` 和 Vite 构建。`-Dskip.frontend=true` 用于后端开发或检查；正式一体 JAR 需要包含前端构建产物，避免把跳过前端的包当成完整交付。`mvn package` 还会生成 `target/freeswitch-console-1.0.0.zip`，内含 `bin/`（`start.bat`、`start.sh`、`stop.sh`）、`config/`（外部配置文件）和 `lib/`（一体 JAR），解压后可直接执行对应脚本启停。
 
 ## 配置来源
 
