@@ -14,7 +14,7 @@ npm install
 npm run dev
 ```
 
-后端默认 8080，前端默认 5173。Vite 代理 `/api` 和 `/ws` 到 `http://localhost:8080`，可用环境变量 `FSCONSOLE_BACKEND` 改变开发代理目标。
+后端默认 9080，前端默认 5173。Vite 代理 `/api` 和 `/ws` 到 `http://localhost:9080`，可用环境变量 `FSCONSOLE_BACKEND` 改变开发代理目标。
 
 ```powershell
 # 仓库根目录：构建前后端一体 JAR 与可部署 ZIP 包（默认会调用 npm install 和 npm run build）

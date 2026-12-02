@@ -2,7 +2,7 @@ import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import { fileURLToPath, URL } from 'node:url'
 
-const backend = process.env.FSCONSOLE_BACKEND ?? 'http://localhost:8080'
+const backend = process.env.FSCONSOLE_BACKEND ?? 'http://localhost:9080'
 
 export default defineConfig({
   plugins: [vue()],

@@ -86,7 +86,7 @@ cd freeswitch-console-1.0.0
 ./bin/stop.sh --force
 ```
 
-脚本会校验 Java 21+ 并以解压根目录为工作目录启动，默认加载 `./config/` 下的配置文件并在同目录下创建 `./data` 与 `./logs`。可通过环境变量 `JAVA_HOME`、`JAVA_OPTS` 调整 JDK 与 JVM 参数，也可向 `start.bat` / `start.sh` 追加参数（如 `--spring.profiles.active=mysql`、`--server.port=8080`）；`stop.sh` 支持通过 `STOP_TIMEOUT` 调整等待优雅退出的秒数（默认 30 秒）。
+脚本会校验 Java 21+ 并以解压根目录为工作目录启动，默认加载 `./config/` 下的配置文件并在同目录下创建 `./data` 与 `./logs`。可通过环境变量 `JAVA_HOME`、`JAVA_OPTS` 调整 JDK 与 JVM 参数，也可向 `start.bat` / `start.sh` 追加参数（如 `--spring.profiles.active=mysql`、`--server.port=9080`）；`stop.sh` 支持通过 `STOP_TIMEOUT` 调整等待优雅退出的秒数（默认 30 秒）。
 
 也可直接运行 JAR：
 
@@ -94,7 +94,7 @@ cd freeswitch-console-1.0.0
 java -jar target/freeswitch-console-1.0.0.jar
 ```
 
-打开 `http://<host>:8080`，使用 `admin` 登录。首次启动时：
+打开 `http://<host>:9080`，使用 `admin` 登录。首次启动时：
 
 - 默认使用 `fsconsole.security.init-admin-password`（默认 `123456`）；
 - 若将该配置留空，则随机生成初始密码并在启动日志中打印一次（搜索「已创建初始管理员账号」）。
@@ -119,7 +119,7 @@ java -jar freeswitch-console-1.0.0.jar --spring.profiles.active=mysql \
 
 | 配置项 | 默认值 | 说明 |
 | --- | --- | --- |
-| `server.port` | 8080 | Web 端口 |
+| `server.port` | 9080 | Web 端口 |
 | `fsconsole.data-dir` | ./data | H2 数据与密钥文件目录 |
 | `fsconsole.log-dir` | ./logs | 应用日志、审计回退日志 |
 | `fsconsole.security.secret-key` | 空 | ESL 密码加密密钥（Base64 的 32 字节）。为空时自动生成 `${data-dir}/secret.key`，**请备份**，丢失后已保存的 ESL 密码无法解密 |
@@ -168,7 +168,7 @@ java -jar freeswitch-console-1.0.0.jar --spring.profiles.active=mysql \
 ```bash
 # 后端
 mvn spring-boot:run -Dskip.frontend=true
-# 前端（代理 /api、/ws 到 8080）
+# 前端（代理 /api、/ws 到 9080）
 cd frontend && npm install && npm run dev
 ```
 
