@@ -35,9 +35,77 @@ A lightweight web-based console for managing, operating, and monitoring multiple
 
 ## 运行环境
 
-- JDK 21+
-- Maven 3.8+（构建）
-- Node.js 20+（构建前端；Maven 构建时自动调用 npm）
+- JAR / 源码构建：JDK 21+、Maven 3.8+、Node.js 20+（Maven 构建时自动调用 npm）
+- 容器部署：Docker 24+ 与 Docker Compose v2+
+
+## Docker 部署
+
+镜像仓库：`xiaodonggg/freeswitch-console`（[Docker Hub](https://hub.docker.com/r/xiaodonggg/freeswitch-console)）。
+
+### 1. 使用 Docker Compose 拉取并启动（推荐）
+
+仓库根目录已提供 [docker-compose.yml](docker-compose.yml)，默认拉取 `xiaodonggg/freeswitch-console:latest` 并挂载 `./data` 与 `./logs`：
+
+```bash
+docker compose pull
+docker compose up -d
+docker compose logs -f
+```
+
+常用维护命令：
+
+```bash
+# 指定镜像版本或宿主机端口启动（默认 tag=latest、port=9031）
+FSCONSOLE_IMAGE_TAG=1.0.0 FSCONSOLE_PORT=9031 docker compose up -d
+
+# 更新到最新镜像并重建容器（保留 ./data 与 ./logs）
+docker compose pull && docker compose up -d
+
+# 停止并移除容器
+docker compose down
+```
+
+### 2. 使用 docker 命令直接拉取运行
+
+```bash
+docker pull xiaodonggg/freeswitch-console:latest
+
+docker run -d \
+  --name freeswitch-console \
+  --restart unless-stopped \
+  -p 9031:9031 \
+  -v ./data:/app/data \
+  -v ./logs:/app/logs \
+  --add-host=host.docker.internal:host-gateway \
+  xiaodonggg/freeswitch-console:latest
+```
+
+### 3. 首次登录与数据持久化说明
+
+- 启动后访问 `http://<host>:9031`，默认管理员账号 `admin`、初始密码 `123456`（首次登录强制修改密码）。
+- 可通过环境变量 `FSCONSOLE_SECURITY_INIT_ADMIN_PASSWORD` 修改初始密码；将其置空时，首次启动会随机生成密码并打印在容器日志中（`docker compose logs freeswitch-console` 搜索「已创建初始管理员账号」）。
+- 默认使用 H2 文件数据库，数据与自动生成的加密密钥保存在 `./data`（`fsconsole.mv.db`、`secret.key`），也可通过 `FSCONSOLE_SECURITY_SECRET_KEY` 传入 Base64 编码的 32 字节密钥。**请妥善备份密钥；不要让两个独立容器实例共享同一个 H2 数据目录。**
+- `./logs` 保存应用日志 `fsconsole.log` 与审计回退日志 `audit-fallback.log`。
+- 容器内已配置 `host.docker.internal` 映射，添加同宿主机上的 FreeSWITCH 节点时主机地址可填写 `host.docker.internal` 或宿主机局域网 IP。
+
+### 4. 容器切换外部 MySQL
+
+提前在 MySQL 中创建空库 `fsconsole`，在 [docker-compose.yml](docker-compose.yml) 中取消对应环境变量注释（或通过 `docker run -e` 传入）：
+
+```yaml
+SPRING_PROFILES_ACTIVE: mysql
+FSCONSOLE_DB_URL: "jdbc:mysql://mysql-host:3306/fsconsole?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true&rewriteBatchedStatements=true"
+FSCONSOLE_DB_USER: fsconsole
+FSCONSOLE_DB_PASSWORD: "******"
+```
+
+容器内不要将外部 MySQL 地址写为 `127.0.0.1`（容器内回环地址指向容器自身，应使用数据库主机名/IP 或 `host.docker.internal`）。切换 MySQL 后仍为单实例运行模型。
+
+### 5. 本地从源码构建镜像
+
+```bash
+docker build -t xiaodonggg/freeswitch-console:1.0.0 .
+```
 
 ## 构建与启动
 
@@ -86,7 +154,7 @@ cd freeswitch-console-1.0.0
 ./bin/stop.sh --force
 ```
 
-脚本会校验 Java 21+ 并以解压根目录为工作目录启动，默认加载 `./config/` 下的配置文件并在同目录下创建 `./data` 与 `./logs`。可通过环境变量 `JAVA_HOME`、`JAVA_OPTS` 调整 JDK 与 JVM 参数，也可向 `start.bat` / `start.sh` 追加参数（如 `--spring.profiles.active=mysql`、`--server.port=9080`）；`stop.sh` 支持通过 `STOP_TIMEOUT` 调整等待优雅退出的秒数（默认 30 秒）。
+脚本会校验 Java 21+ 并以解压根目录为工作目录启动，默认加载 `./config/` 下的配置文件并在同目录下创建 `./data` 与 `./logs`。可通过环境变量 `JAVA_HOME`、`JAVA_OPTS` 调整 JDK 与 JVM 参数，也可向 `start.bat` / `start.sh` 追加参数（如 `--spring.profiles.active=mysql`、`--server.port=9031`）；`stop.sh` 支持通过 `STOP_TIMEOUT` 调整等待优雅退出的秒数（默认 30 秒）。
 
 也可直接运行 JAR：
 
@@ -94,7 +162,7 @@ cd freeswitch-console-1.0.0
 java -jar target/freeswitch-console-1.0.0.jar
 ```
 
-打开 `http://<host>:9080`，使用 `admin` 登录。首次启动时：
+打开 `http://<host>:9031`，使用 `admin` 登录。首次启动时：
 
 - 默认使用 `fsconsole.security.init-admin-password`（默认 `123456`）；
 - 若将该配置留空，则随机生成初始密码并在启动日志中打印一次（搜索「已创建初始管理员账号」）。
@@ -119,7 +187,7 @@ java -jar freeswitch-console-1.0.0.jar --spring.profiles.active=mysql \
 
 | 配置项 | 默认值 | 说明 |
 | --- | --- | --- |
-| `server.port` | 9080 | Web 端口 |
+| `server.port` | 9031 | Web 端口 |
 | `fsconsole.data-dir` | ./data | H2 数据与密钥文件目录 |
 | `fsconsole.log-dir` | ./logs | 应用日志、审计回退日志 |
 | `fsconsole.security.secret-key` | 空 | ESL 密码加密密钥（Base64 的 32 字节）。为空时自动生成 `${data-dir}/secret.key`，**请备份**，丢失后已保存的 ESL 密码无法解密 |
@@ -168,7 +236,7 @@ java -jar freeswitch-console-1.0.0.jar --spring.profiles.active=mysql \
 ```bash
 # 后端
 mvn spring-boot:run -Dskip.frontend=true
-# 前端（代理 /api、/ws 到 9080）
+# 前端（代理 /api、/ws 到 9031）
 cd frontend && npm install && npm run dev
 ```
 
@@ -206,4 +274,7 @@ src/assembly/  打包配置与 Windows / Linux 启停脚本
 frontend/      Vue 3 + TypeScript + Element Plus
 doc/           架构、设计、数据库、开发与验证说明
 AGENTS.md      面向智能体的产品上下文与开发约束
+Dockerfile     多阶段 Docker 镜像构建文件
+.dockerignore  Docker 构建上下文忽略规则
+docker-compose.yml  Docker Compose 部署配置
 ```

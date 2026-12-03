@@ -14,7 +14,7 @@ npm install
 npm run dev
 ```
 
-后端默认 9080，前端默认 5173。Vite 代理 `/api` 和 `/ws` 到 `http://localhost:9080`，可用环境变量 `FSCONSOLE_BACKEND` 改变开发代理目标。
+后端默认 9031，前端默认 5173。Vite 代理 `/api` 和 `/ws` 到 `http://localhost:9031`，可用环境变量 `FSCONSOLE_BACKEND` 改变开发代理目标。
 
 ```powershell
 # 仓库根目录：构建前后端一体 JAR 与可部署 ZIP 包（默认会调用 npm install 和 npm run build）
@@ -26,6 +26,67 @@ mvn test "-Dskip.frontend=true"
 ```
 
 `npm run build` 执行 `vue-tsc --noEmit` 和 Vite 构建。`-Dskip.frontend=true` 用于后端开发或检查；正式一体 JAR 需要包含前端构建产物，避免把跳过前端的包当成完整交付。`mvn package` 还会生成 `target/freeswitch-console-1.0.0.zip`，内含 `bin/`（`start.bat`、`start.sh`、`stop.sh`）、`config/`（外部配置文件）和 `lib/`（一体 JAR），解压后可直接执行对应脚本启停。
+
+仓库根目录同时提供 [Dockerfile](../Dockerfile)、[.dockerignore](../.dockerignore) 与 [docker-compose.yml](../docker-compose.yml) 用于容器化构建与部署，标准发布流程见下方章节。
+
+## Docker 镜像构建与发布
+
+镜像仓库为 `xiaodonggg/freeswitch-console`。[Dockerfile](../Dockerfile) 采用三阶段构建（Node 20 构建前端、Maven + JDK 21 构建含前端静态资源的一体 JAR、Temurin JRE 21 Alpine 运行），构建时跳过测试与 ZIP 打包；[.dockerignore](../.dockerignore) 会排除 `data/`、`logs/`、`target/`、`frontend/node_modules/`、`*.mv.db`、`secret.key` 等本地文件。
+
+### 1. 发布前检查
+
+1. 核对 [pom.xml](../pom.xml) 中的版本号（如 `1.0.0`）以及 [docker-compose.yml](../docker-compose.yml)、[README.md](../README.md) 中的版本/端口说明。
+2. 确认代码已提交或工作区干净，并按改动范围跑完后端测试（`mvn test "-Dskip.frontend=true"`）与前端构建（`cd frontend && npm run build`）。
+3. 确认 Docker 引擎已启动，并已登录目标仓库：
+
+```bash
+docker login
+```
+
+### 2. 单架构构建、核验与推送
+
+```bash
+# 1）在仓库根目录构建镜像（按实际版本替换 1.0.0）
+docker build -t xiaodonggg/freeswitch-console:1.0.0 -t xiaodonggg/freeswitch-console:latest .
+
+# 2）检查镜像内 /app/data 与 /app/logs 为空（未混入本地数据与 secret.key）
+docker run --rm --entrypoint sh xiaodonggg/freeswitch-console:1.0.0 -c "ls -la /app/data /app/logs"
+
+# 3）不挂本地 ./data 目录做空库冒烟启动，访问 http://localhost:9031 确认页面与登录正常
+docker run --rm --name fsconsole-smoke -p 9031:9031 xiaodonggg/freeswitch-console:1.0.0
+```
+
+> 注意：不要在已有本地开发数据 `./data` 的仓库根目录直接用 `docker compose up -d` 当作“空库测试”，也不要让容器与宿主机本地 Java 进程同时读写同一个 H2 文件。
+
+验证通过后（`Ctrl+C` 或 `docker stop fsconsole-smoke` 停掉临时容器），推送版本标签与 `latest`：
+
+```bash
+docker push xiaodonggg/freeswitch-console:1.0.0
+docker push xiaodonggg/freeswitch-console:latest
+```
+
+### 3. 多架构构建与推送（可选，`linux/amd64` + `linux/arm64`）
+
+如需同时支持 x86_64 与 ARM64 服务器，可使用 `buildx` 直接构建并推送多架构 manifest（先确保已完成步骤 2 的功能验证）：
+
+```bash
+# 首次使用若无支持多架构的 builder，先创建并初始化一次
+docker buildx create --name fsconsole-builder --driver docker-container --use
+docker buildx inspect --bootstrap
+
+# 构建并推送双架构镜像
+docker buildx build \
+  --platform linux/amd64,linux/arm64 \
+  -t xiaodonggg/freeswitch-console:1.0.0 \
+  -t xiaodonggg/freeswitch-console:latest \
+  --push .
+```
+
+### 4. 推送后核验与后续发版
+
+- 在 Docker Hub 仓库标签页确认目标版本标签与 `latest` 已更新。
+- 可新建一个**空目录**仅放入 [docker-compose.yml](../docker-compose.yml)，执行 `docker compose pull && docker compose up -d` 验证全新拉取与启动流程。
+- 后续发版时将命令中的 `1.0.0` 替换为新版本号，并保持 `latest` 指向最新稳定版本。真实 FreeSWITCH 节点、外部 MySQL 与多架构容器环境仍需在目标部署环境独立验证。
 
 ## 配置来源
 
