@@ -3,7 +3,7 @@
     <el-aside :width="collapsed ? '64px' : '208px'" class="aside">
       <div class="brand" @click="router.push('/')">
         <span class="logo">FS</span>
-        <span v-if="!collapsed" class="brand-text">FreeSWITCH Console</span>
+        <span v-if="!collapsed" class="brand-text">Console</span>
       </div>
       <el-menu :default-active="activePath" :collapse="collapsed" router background-color="#1f2d3d"
                text-color="#bfcbd9" active-text-color="#409eff" class="menu">
