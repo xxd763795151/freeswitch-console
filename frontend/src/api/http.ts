@@ -90,13 +90,14 @@ async function request<T>(config: AxiosRequestConfig, silent = false): Promise<T
       const data = typeof config.data === 'string' ? JSON.parse(config.data) : { ...(config.data ?? {}) }
       return request<T>({ ...config, data: { ...data, confirmed: true } }, silent)
     }
-    if (status === 401 && unauthorizedHandler) {
+    const isLoginRequest = config.url === '/auth/login'
+    if (status === 401 && !isLoginRequest && unauthorizedHandler) {
       unauthorizedHandler()
     }
     if (status === 403 && code === 4031 && mustChangeHandler) {
       mustChangeHandler()
     }
-    if (!silent && status !== 401) {
+    if (!silent && (status !== 401 || isLoginRequest)) {
       ElMessage.error({ message, grouping: true })
     }
     throw new ApiError(status, code, message, body?.data)
