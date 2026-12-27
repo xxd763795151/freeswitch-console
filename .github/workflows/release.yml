@@ -93,8 +93,25 @@ jobs:
             echo "::warning::frontend/package.json 版本号 ($FRONTEND_VERSION) 与 Tag 版本 ($EXPECTED_VERSION) 不一致。"
           fi
 
+      - name: Configure Maven Central mirror
+        run: |
+          cat <<'EOF' > "$RUNNER_TEMP/maven-settings.xml"
+          <settings xmlns="http://maven.apache.org/SETTINGS/1.2.0"
+                    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                    xsi:schemaLocation="http://maven.apache.org/SETTINGS/1.2.0 https://maven.apache.org/xsd/settings-1.2.0.xsd">
+            <mirrors>
+              <mirror>
+                <id>google-maven-central</id>
+                <name>Google Maven Central Mirror</name>
+                <mirrorOf>central</mirrorOf>
+                <url>https://maven-central.storage-download.googleapis.com/maven2/</url>
+              </mirror>
+            </mirrors>
+          </settings>
+          EOF
+
       - name: Build, test, and package
-        run: mvn -B -ntp clean package
+        run: mvn -B -ntp -s "$RUNNER_TEMP/maven-settings.xml" clean package
 
       - name: Upload test reports on failure
         if: failure()
