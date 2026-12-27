@@ -1,0 +1,195 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "要发布的 Git Tag（如 v1.0.0）；直接从 Tag 触发时可留空"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build & Publish GitHub Release
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Resolve release tag
+        id: tag
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if [ -n "$INPUT_TAG" ]; then
+            TAG_NAME="$INPUT_TAG"
+          elif [ "$REF_TYPE" = "tag" ]; then
+            TAG_NAME="$REF_NAME"
+          else
+            echo "::error::请推送 v* 格式的 Tag，或在手动触发时填写 tag 参数（例如 v1.0.0）。"
+            exit 1
+          fi
+
+          if [[ ! "$TAG_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Tag '$TAG_NAME' 不符合语义化版本格式（期望如 v1.0.0 或 v1.0.0-rc.1）。"
+            exit 1
+          fi
+
+          VERSION="${TAG_NAME#v}"
+          IS_PRERELEASE="false"
+          if [[ "$VERSION" == *-* ]]; then
+            IS_PRERELEASE="true"
+          fi
+
+          echo "tag_name=$TAG_NAME" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "is_prerelease=$IS_PRERELEASE" >> "$GITHUB_OUTPUT"
+          echo "Resolved tag=$TAG_NAME, version=$VERSION, prerelease=$IS_PRERELEASE"
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ steps.tag.outputs.tag_name }}
+          fetch-depth: 0
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Verify project version matches tag
+        env:
+          EXPECTED_VERSION: ${{ steps.tag.outputs.version }}
+        run: |
+          POM_VERSION="$(python3 -c "import xml.etree.ElementTree as ET; r = ET.parse('pom.xml').getroot(); print(r.findtext('{http://maven.apache.org/POM/4.0.0}version').strip())")"
+          echo "pom.xml version: $POM_VERSION"
+          if [ "$POM_VERSION" != "$EXPECTED_VERSION" ]; then
+            echo "::error::pom.xml 版本号 ($POM_VERSION) 与 Tag 版本 ($EXPECTED_VERSION) 不一致，请先同步 pom.xml 后再打 Tag。"
+            exit 1
+          fi
+
+          FRONTEND_VERSION="$(node -p "require('./frontend/package.json').version")"
+          echo "frontend/package.json version: $FRONTEND_VERSION"
+          if [ "$FRONTEND_VERSION" != "$EXPECTED_VERSION" ]; then
+            echo "::warning::frontend/package.json 版本号 ($FRONTEND_VERSION) 与 Tag 版本 ($EXPECTED_VERSION) 不一致。"
+          fi
+
+      - name: Build, test, and package
+        run: mvn -B -ntp clean package
+
+      - name: Upload test reports on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: surefire-reports-${{ steps.tag.outputs.tag_name }}
+          path: target/surefire-reports/
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Prepare release assets and checksums
+        env:
+          VERSION: ${{ steps.tag.outputs.version }}
+        run: |
+          mkdir -p release-assets
+          ZIP_FILE="target/freeswitch-console-${VERSION}.zip"
+          JAR_FILE="target/freeswitch-console-${VERSION}.jar"
+
+          test -f "$ZIP_FILE" || { echo "::error::未找到发布包: $ZIP_FILE"; exit 1; }
+          test -f "$JAR_FILE" || { echo "::error::未找到可执行 JAR: $JAR_FILE"; exit 1; }
+
+          cp "$ZIP_FILE" "$JAR_FILE" release-assets/
+          (
+            cd release-assets
+            sha256sum "freeswitch-console-${VERSION}.zip" "freeswitch-console-${VERSION}.jar" > SHA256SUMS.txt
+          )
+          ls -lh release-assets/
+          cat release-assets/SHA256SUMS.txt
+
+      - name: Generate release notes
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ steps.tag.outputs.tag_name }}
+          VERSION: ${{ steps.tag.outputs.version }}
+        run: |
+          CUSTOM_NOTES=".github/release-notes/${TAG_NAME}.md"
+          if [ -f "$CUSTOM_NOTES" ]; then
+            cp "$CUSTOM_NOTES" release-notes.md
+          else
+            : > release-notes.md
+            TAG_OBJ_TYPE="$(git cat-file -t "refs/tags/${TAG_NAME}" 2>/dev/null || true)"
+            if [ "$TAG_OBJ_TYPE" = "tag" ]; then
+              TAG_MSG="$(git tag -l --format='%(contents)' "$TAG_NAME")"
+              if [ -n "$(printf '%s' "$TAG_MSG" | tr -d '[:space:]')" ]; then
+                printf '%s\n\n' "$TAG_MSG" >> release-notes.md
+              fi
+            fi
+
+            GENERATED_NOTES="$(gh api "repos/${GITHUB_REPOSITORY}/releases/generate-notes" \
+              -f tag_name="$TAG_NAME" \
+              --jq '.body' 2>/dev/null || true)"
+            if [ -n "$GENERATED_NOTES" ]; then
+              printf '%s\n' "$GENERATED_NOTES" >> release-notes.md
+            fi
+          fi
+
+          {
+            echo ""
+            echo "---"
+            echo ""
+            echo "## 发布产物"
+            echo ""
+            echo "- \`freeswitch-console-${VERSION}.zip\`：标准部署压缩包（含 \`bin/\` Windows/Linux 启停脚本、\`config/\` 外部配置与 \`lib/\` 可执行 JAR）"
+            echo "- \`freeswitch-console-${VERSION}.jar\`：前后端一体可执行 JAR（需 JDK 21+）"
+            echo "- \`SHA256SUMS.txt\`：产物 SHA256 校验文件"
+            echo ""
+            echo "### SHA256 校验值"
+            echo ""
+            echo '```text'
+            cat release-assets/SHA256SUMS.txt
+            echo '```'
+          } >> release-notes.md
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ steps.tag.outputs.tag_name }}
+          IS_PRERELEASE: ${{ steps.tag.outputs.is_prerelease }}
+        run: |
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            echo "Release $TAG_NAME already exists, updating notes and assets..."
+            EDIT_ARGS=(--title "$TAG_NAME" --notes-file release-notes.md)
+            if [ "$IS_PRERELEASE" = "true" ]; then
+              EDIT_ARGS+=(--prerelease=true)
+            else
+              EDIT_ARGS+=(--prerelease=false --latest=true)
+            fi
+            gh release edit "$TAG_NAME" "${EDIT_ARGS[@]}"
+            gh release upload "$TAG_NAME" release-assets/* --clobber
+          else
+            CREATE_ARGS=(--title "$TAG_NAME" --notes-file release-notes.md --verify-tag)
+            if [ "$IS_PRERELEASE" = "true" ]; then
+              CREATE_ARGS+=(--prerelease)
+            else
+              CREATE_ARGS+=(--latest)
+            fi
+            gh release create "$TAG_NAME" release-assets/* "${CREATE_ARGS[@]}"
+          fi

@@ -27,7 +27,24 @@ mvn test "-Dskip.frontend=true"
 
 `npm run build` 执行 `vue-tsc --noEmit` 和 Vite 构建。`-Dskip.frontend=true` 用于后端开发或检查；正式一体 JAR 需要包含前端构建产物，避免把跳过前端的包当成完整交付。`mvn package` 还会生成 `target/freeswitch-console-1.0.0.zip`，内含 `bin/`（`start.bat`、`start.sh`、`stop.sh`）、`config/`（外部配置文件）和 `lib/`（一体 JAR），解压后可直接执行对应脚本启停。
 
-仓库根目录同时提供 [Dockerfile](../Dockerfile)、[.dockerignore](../.dockerignore) 与 [docker-compose.yml](../docker-compose.yml) 用于容器化构建与部署，标准发布流程见下方章节。
+仓库根目录同时提供 [Dockerfile](../Dockerfile)、[.dockerignore](../.dockerignore) 与 [docker-compose.yml](../docker-compose.yml) 用于容器化构建与部署，以及 [.github/workflows/release.yml](../.github/workflows/release.yml) 用于 GitHub Release 自动发布，标准发布流程见下方章节。
+
+## GitHub Release 自动发布
+
+仓库已配置 [.github/workflows/release.yml](../.github/workflows/release.yml)，基于 GitHub 内置 `GITHUB_TOKEN` 运行，无需额外配置 Secrets。
+
+### 触发方式与流程
+
+1. 确认 [pom.xml](../pom.xml)（及 [frontend/package.json](../frontend/package.json)）中的版本号与目标发布版本一致（例如 `1.0.0`），并已提交推送到 `main`。
+2. （可选）如需自定义该版本的发布说明，可在 `.github/release-notes/v<版本>.md` 编写正文；未提供该文件时，工作流会自动读取附注 Tag 说明及 GitHub 自动生成的变更记录，并统一附加产物说明与 `SHA256SUMS.txt`。
+3. 创建并推送 `v*` 语义化版本 Tag（如 `v1.0.0` 或预发布 `v1.0.0-rc.1`）：
+
+```bash
+git tag -a v1.0.0 -m "Release v1.0.0"
+git push origin v1.0.0
+```
+
+推送后工作流会自动校验 Tag 与 `pom.xml` 版本一致、在 Ubuntu Runner（JDK 21 + Node 20）上执行 `mvn -B -ntp clean package`（含前端构建与后端测试）、生成 `SHA256SUMS.txt`，并自动创建或更新对应的 GitHub Release，上传 `freeswitch-console-<版本>.zip`、`freeswitch-console-<版本>.jar` 与 `SHA256SUMS.txt`。也可在 GitHub Actions 页面通过 `workflow_dispatch` 指定已有 Tag 重新发布或覆盖附件。
 
 ## Docker 镜像构建与发布
 
