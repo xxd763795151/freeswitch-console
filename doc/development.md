@@ -35,16 +35,16 @@ mvn test "-Dskip.frontend=true"
 
 ### 触发方式与流程
 
-1. 确认 [pom.xml](../pom.xml)（及 [frontend/package.json](../frontend/package.json)）中的版本号与目标发布版本一致（例如 `1.0.0`），并已提交推送到 `main`。
-2. （可选）如需自定义该版本的发布说明，可在 `.github/release-notes/v<版本>.md` 编写正文；未提供该文件时，工作流会自动读取附注 Tag 说明及 GitHub 自动生成的变更记录，并统一附加产物说明与 `SHA256SUMS.txt`。
-3. 创建并推送 `v*` 语义化版本 Tag（如 `v1.0.0` 或预发布 `v1.0.0-rc.1`）：
+1. 确认 [pom.xml](../pom.xml)（及 [frontend/package.json](../frontend/package.json)）中的版本号与目标发布版本一致（例如 `1.0.0`），并先将代码推送到 `main`。
+2. （可选）如需自定义该版本的发布说明，可在 `.github/release-notes/v<版本>.md` 编写正文；未提供该文件时，工作流会自动读取附注 Tag 说明及 GitHub 自动生成的变更记录。
+3. 创建并单独推送 `v*` 语义化版本 Tag（如 `v1.0.0` 或预发布 `v1.0.0-rc.1`）：
 
 ```bash
 git tag -a v1.0.0 -m "Release v1.0.0"
 git push origin v1.0.0
 ```
 
-推送后工作流会自动校验 Tag 与 `pom.xml` 版本一致、在 Ubuntu Runner（JDK 21 + Node 20）上执行 `mvn -B -ntp clean package`（含前端构建与后端测试）、生成 `SHA256SUMS.txt`，并自动创建或更新对应的 GitHub Release，上传 `freeswitch-console-<版本>.zip`、`freeswitch-console-<版本>.jar` 与 `SHA256SUMS.txt`。也可在 GitHub Actions 页面通过 `workflow_dispatch` 指定已有 Tag 重新发布或覆盖附件。
+推送后工作流会自动校验 Tag 与 `pom.xml` 版本一致、在 Ubuntu Runner（JDK 21 + Node 20，使用 Google Maven Central 镜像）上执行 `mvn -B -ntp clean package`（含前端构建与后端测试）、生成 `SHA256SUMS.txt`，并自动创建或更新对应的 GitHub Release，上传 `freeswitch-console-<版本>.zip` 与 `SHA256SUMS.txt`。也可在 GitHub Actions 页面通过 `workflow_dispatch` 指定已有 Tag 重新发布或覆盖附件。
 
 ## Docker 镜像构建与发布
 
